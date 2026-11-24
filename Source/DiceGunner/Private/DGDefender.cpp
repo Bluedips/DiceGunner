@@ -1,0 +1,207 @@
+#include "DGDefense.h"
+
+#include "Camera/CameraComponent.h"
+#include "Camera/CameraTypes.h"
+#include "Components/InputComponent.h"
+#include "Components/SceneComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "DGCombat.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/Controller.h"
+#include "Kismet/GameplayStatics.h"
+#include "UObject/ConstructorHelpers.h"
+
+ADGDefender::ADGDefender()
+{
+    PrimaryActorTick.bCanEverTick = true;
+    Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("FirstPersonCamera"));
+    Camera->SetupAttachment(GetRootComponent());
+    Camera->SetRelativeLocation(FVector(0, 0, 65));
+    Camera->bUsePawnControlRotation = true;
+    GunMount = CreateDefaultSubobject<USceneComponent>(TEXT("GunMount"));
+    GunMount->SetupAttachment(Camera);
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> Box(TEXT("/Engine/BasicShapes/Cube.Cube"));
+    UStaticMeshComponent* Receiver = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Receiver"));
+    Receiver->SetupAttachment(GunMount);
+    Receiver->SetStaticMesh(Box.Object);
+    Receiver->SetRelativeLocation(FVector(43, 21, -21));
+    Receiver->SetRelativeScale3D(FVector(0.31, 0.09, 0.075));
+    Receiver->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Receiver->SetCastShadow(false);
+    UStaticMeshComponent* Barrel = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Barrel"));
+    Barrel->SetupAttachment(GunMount);
+    Barrel->SetStaticMesh(Box.Object);
+    Barrel->SetRelativeLocation(FVector(66, 21, -20));
+    Barrel->SetRelativeScale3D(FVector(0.22, 0.036, 0.034));
+    Barrel->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Barrel->SetCastShadow(false);
+    Weapon = CreateDefaultSubobject<UDGWeapon>(TEXT("Weapon"));
+    Progression = CreateDefaultSubobject<UDGProgression>(TEXT("Progression"));
+    GetCharacterMovement()->MaxWalkSpeed = 430.f;
+    GetCharacterMovement()->bCanWalkOffLedges = false;
+}
+
+void ADGDefender::BeginPlay()
+{
+    Super::BeginPlay();
+    UnscopedFOV = Camera->FieldOfView;
+    GetCharacterMovement()->SetDefaultMovementMode();
+}
+
+void ADGDefender::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    const float AimFOV = GetDefault<UDGSettings>()->GetWeaponFamily(Weapon->GetFamily()).AimFOV;
+    const float TargetFOV = bAiming ? FMath::Clamp(AimFOV, 10.f, UnscopedFOV) : UnscopedFOV;
+    if (!FMath::IsNearlyEqual(Camera->FieldOfView, TargetFOV))
+    {
+        Camera->SetFieldOfView(FMath::FInterpTo(Camera->FieldOfView, TargetFOV, DeltaSeconds, 18.f));
+    }
+    if (RecoilOffset > 0.f)
+    {
+        const float Recovery = FMath::Max(0.1f, GetDefault<UDGSettings>()->RecoilRecoverySpeed);
+        RecoilOffset = FMath::FInterpTo(RecoilOffset, 0.f, DeltaSeconds, Recovery);
+        GunMount->SetRelativeLocation(FVector(-2.f * RecoilOffset, 0, 0));
+    }
+}
+
+void ADGDefender::CalcCamera(float DeltaSeconds, FMinimalViewInfo& OutResult)
+{
+    Super::CalcCamera(DeltaSeconds, OutResult);
+    OutResult.Rotation.Pitch = FMath::Clamp(OutResult.Rotation.Pitch + RecoilOffset, -89.9, 89.9);
+}
+
+void ADGDefender::ApplyShotRecoil()
+{
+    const UDGSettings& Rules = *GetDefault<UDGSettings>();
+    const float Scale = FMath::Max(0.f, Rules.GetWeaponFamily(Weapon->GetFamily()).RecoilScale);
+    const float Pitch = FMath::Clamp(Rules.RecoilPitch, 0.f, 8.f) * Scale;
+    RecoilOffset = FMath::Min(18.f, RecoilOffset + Pitch);
+    GunMount->SetRelativeLocation(FVector(-2.f * RecoilOffset, 0, 0));
+}
+
+void ADGDefender::EnterPhase(FVector Location, FRotator View, bool bDay)
+{
+    Weapon->Stop();
+    GetCharacterMovement()->StopMovementImmediately();
+    SetActorLocationAndRotation(Location, FRotator(0, View.Yaw, 0), false, nullptr, ETeleportType::TeleportPhysics);
+    GetCharacterMovement()->SetDefaultMovementMode();
+    GetController()->SetControlRotation(View);
+    RecoilOffset = 0.f;
+    bAiming = false;
+    Camera->SetFieldOfView(UnscopedFOV);
+    GunMount->SetRelativeLocation(FVector::ZeroVector);
+    GunMount->SetVisibility(!bDay, true);
+}
+
+void ADGDefender::SetupPlayerInputComponent(UInputComponent* Input)
+{
+    Super::SetupPlayerInputComponent(Input);
+    Input->BindAxis(TEXT("DGForward"), this, &ADGDefender::MoveForward);
+    Input->BindAxis(TEXT("DGRight"), this, &ADGDefender::MoveRight);
+    Input->BindAxis(TEXT("DGYaw"), this, &ADGDefender::AddControllerYawInput);
+    Input->BindAxis(TEXT("DGPitch"), this, &ADGDefender::AddControllerPitchInput);
+    Input->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ADGDefender::Fire);
+    Input->BindKey(EKeys::LeftMouseButton, IE_Released, this, &ADGDefender::StopFire).bExecuteWhenPaused = true;
+    Input->BindKey(EKeys::RightMouseButton, IE_Pressed, this, &ADGDefender::StartAim);
+    Input->BindKey(EKeys::RightMouseButton, IE_Released, this, &ADGDefender::StopAim).bExecuteWhenPaused = true;
+    Input->BindKey(EKeys::R, IE_Pressed, this, &ADGDefender::Reload);
+    Input->BindKey(EKeys::One, IE_Pressed, this, &ADGDefender::ChooseOne).bExecuteWhenPaused = true;
+    Input->BindKey(EKeys::Two, IE_Pressed, this, &ADGDefender::ChooseTwo).bExecuteWhenPaused = true;
+    Input->BindKey(EKeys::Three, IE_Pressed, this, &ADGDefender::ChooseThree).bExecuteWhenPaused = true;
+    Input->BindKey(EKeys::E, IE_Pressed, this, &ADGDefender::Interact);
+    Input->BindKey(EKeys::Enter, IE_Pressed, this, &ADGDefender::Restart);
+}
+
+void ADGDefender::MoveForward(float Value)
+{
+    AddMovementInput(FRotator(0, GetControlRotation().Yaw, 0).Vector(), Value);
+}
+
+void ADGDefender::MoveRight(float Value)
+{
+    AddMovementInput(FRotationMatrix(FRotator(0, GetControlRotation().Yaw, 0)).GetUnitAxis(EAxis::Y), Value);
+}
+
+void ADGDefender::Fire()
+{
+    Weapon->StartFire();
+}
+
+void ADGDefender::StopFire()
+{
+    Weapon->EndFire();
+}
+
+void ADGDefender::Reload()
+{
+    Weapon->Reload();
+}
+
+void ADGDefender::StartAim()
+{
+    const ADGDefenseMode* Mode = GetWorld()->GetAuthGameMode<ADGDefenseMode>();
+    const FDGWeaponFamily& Family = GetDefault<UDGSettings>()->GetWeaponFamily(Weapon->GetFamily());
+    if (Mode && !Mode->IsDay() && !Mode->bDefeated && Family.AimFOV > 0.f)
+    {
+        bAiming = true;
+        GunMount->SetVisibility(false, true);
+    }
+}
+
+void ADGDefender::StopAim()
+{
+    bAiming = false;
+    if (const ADGDefenseMode* Mode = GetWorld()->GetAuthGameMode<ADGDefenseMode>())
+    {
+        GunMount->SetVisibility(!Mode->IsDay(), true);
+    }
+}
+
+void ADGDefender::Interact()
+{
+    if (ADGDefenseMode* Mode = GetWorld()->GetAuthGameMode<ADGDefenseMode>())
+    {
+        Mode->Interact(*this);
+    }
+}
+
+void ADGDefender::ChooseOne()
+{
+    ChooseSlot(0);
+}
+
+void ADGDefender::ChooseTwo()
+{
+    ChooseSlot(1);
+}
+
+void ADGDefender::ChooseThree()
+{
+    ChooseSlot(2);
+}
+
+void ADGDefender::ChooseSlot(int32 Slot)
+{
+    if (ADGDefenseMode* Mode = GetWorld()->GetAuthGameMode<ADGDefenseMode>())
+    {
+        if (Mode->IsDay())
+        {
+            Mode->ChooseFamily(*this, Slot);
+        }
+        else
+        {
+            Progression->Choose(Slot);
+        }
+    }
+}
+
+void ADGDefender::Restart()
+{
+    if (GetWorld()->GetAuthGameMode<ADGDefenseMode>()->bDefeated)
+    {
+        UGameplayStatics::OpenLevel(this, FName(*UGameplayStatics::GetCurrentLevelName(this)));
+    }
+}
