@@ -2,15 +2,14 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "DGSettings.h"
 #include "DGCombat.generated.h"
 
 struct FDGDiceFace;
 struct FDGShot;
 struct FDGBurst;
-struct FDGWeaponBranch;
 class ADGProjectile;
 enum class EDGWeaponFamily : uint8;
-enum class EDGWeaponCapstone : uint8;
 
 UCLASS(ClassGroup=(DiceGunner), meta=(BlueprintSpawnableComponent))
 class DICEGUNNER_API UDGProgression : public UActorComponent
@@ -51,23 +50,27 @@ public:
     const TArray<int32>& GetLoadedRounds() const { return LoadedRounds; }
     EDGWeaponFamily GetFamily() const { return Family; }
     int32 GetRank() const;
-    int32 GetBranchRank(int32 Slot) const;
-    EDGWeaponCapstone GetCapstone() const;
+    int32 GetNodeRank(EDGWeaponNode Node) const;
+    bool CanUpgradeNode(EDGWeaponNode Node) const;
+    int32 GetNodeCost(EDGWeaponNode Node) const;
+    TArray<const FDGWeaponUpgrade*> GetAvailableNodes() const;
+    float GetScopeFOV() const;
+    float GetWeakPointMultiplier() const;
+    int32 GetMagazineMultiplier() const;
     float GetRoundDamage(const FDGDiceFace& Face) const;
-    float GetProjectileSpeed(int32 RankOffset = 0) const;
+    float GetProjectileSpeed() const;
     float GetProjectileGravityScale() const;
     bool HasRecentWeakPointHit() const;
     int32 GetLastPelletCount() const { return LastPelletCount; }
     void EquipFamily(EDGWeaponFamily ChosenFamily);
-    bool UpgradeBranch(int32 Slot);
+    bool UpgradeNode(EDGWeaponNode Node);
 
 private:
     friend class ADGProjectile;
     void ResolveImpact(const FHitResult& Hit, FDGShot& Shot);
     EDGWeaponFamily Family = static_cast<EDGWeaponFamily>(0);
-    int32 BranchRanks[2] = {};
-    float BranchTotal(float FDGWeaponBranch::* Field) const;
-    int32 BranchTotal(int32 FDGWeaponBranch::* Field) const;
+    TMap<EDGWeaponNode, int32> NodeRanks;
+    float NodeValue(EDGWeaponNode Node) const;
     bool FireRound(const TSharedPtr<FDGBurst>& Burst = nullptr, int32 BurstIndex = INDEX_NONE);
     void ContinueBurst();
     void StopBurst();

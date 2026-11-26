@@ -3,6 +3,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "DGCombat.h"
+#include "DGImpactEffect.h"
+#include "Components/StaticMeshComponent.h"
 #include "Engine/DamageEvents.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -50,12 +52,105 @@ bool FDGDayCycleTest::RunTest(const FString& Parameters)
         }
     }
     const TArray<TObjectPtr<ADGSeaMonster>> Enemies = Mode->GetLivingEnemies().Array();
+    TestEqual(TEXT("Boss wave contains only one enemy"), Enemies.Num(), 1);
+    FVector WaterImpact;
+    TestTrue(TEXT("A descending shot intersects the sea surface"),
+        ADGImpactEffect::FindWaterImpact(FVector(1000, 0, 100), FVector(1200, 0, -300), WaterImpact));
+    TestEqual(TEXT("Water impact lies on the surface"), WaterImpact, FVector(1100, 0, DGDeck::SeaHeight));
+    TestFalse(TEXT("A shot above the sea does not splash"),
+        ADGImpactEffect::FindWaterImpact(FVector(1000, 0, 100), FVector(1200, 0, 0), WaterImpact));
     const int32 BeforeCombat = Mode->Salvage;
     bool bFoundBoss = false;
     for (ADGSeaMonster* Enemy : Enemies)
     {
         bFoundBoss |= Enemy->IsBoss();
+        if (Enemy->IsBoss())
+        {
+            const float TowerHP = Mode->LighthouseHP;
+            const FVector InitialBossLocation = Enemy->GetActorLocation();
+            const float SpawnRadius = FMath::Max(Rules.GetEnemyAttackRadius() + 500.f, Rules.EnemySpawnRadius);
+            TestTrue(TEXT("Boss uses the normal monster spawn radius"),
+                FMath::IsNearlyEqual(InitialBossLocation.Size2D(), SpawnRadius, 1.0));
+            TestTrue(TEXT("Boss starts howling immediately on spawn"), Enemy->IsHowling());
+            Enemy->Tick(Rules.BossHowlDuration + 0.1f);
+            TestFalse(TEXT("Howling ends after calling reinforcements"), Enemy->IsHowling());
+            TestEqual(TEXT("Howling adds ordinary monsters to the boss wave"), Mode->GetLivingEnemies().Num(),
+                1 + FMath::Min(Rules.BossHowlSummons, Rules.BossSummonLimit));
+            Enemy->Tick(0.5f);
+            TestTrue(TEXT("Boss holds its offshore position instead of approaching"),
+                FVector::Dist2D(Enemy->GetActorLocation(), InitialBossLocation) < 1.f);
+            Enemy->Tick(Rules.BossDiveInterval);
+            TestTrue(TEXT("Boss periodically dives"), Enemy->IsDiving());
+            Enemy->Tick(Rules.BossDiveDuration * 0.5f);
+            TestTrue(TEXT("Boss goes below the sea surface"), Enemy->GetActorLocation().Z < DGDeck::SeaHeight);
+            TestEqual(TEXT("A submerged boss cannot be hit"),
+                Enemy->TakeDamage(10.f, FDamageEvent(), Player->GetController(), Player), 0.f);
+            Enemy->Tick(Rules.BossDiveDuration);
+            TestFalse(TEXT("Boss resurfaces"), Enemy->IsDiving());
+            TestTrue(TEXT("Boss resurfaces at another bearing"), FVector::Dist2D(Enemy->GetActorLocation(), InitialBossLocation) > 500.f);
+            TestTrue(TEXT("Boss resurfaces at the same range"), FMath::IsNearlyEqual(
+                Enemy->GetActorLocation().Size2D(), InitialBossLocation.Size2D(), 1.0));
+            const float MaxHealth = Enemy->GetMaxHealth();
+            const float Threshold = MaxHealth * Rules.BossChargeThreshold;
+            Enemy->TakeDamage((MaxHealth - Threshold) * 0.5f, FDamageEvent(), Player->GetController(), Player);
+            TestFalse(TEXT("Boss does not charge above the threshold"), Enemy->IsCharging());
+            Enemy->TakeDamage(MaxHealth, FDamageEvent(), Player->GetController(), Player);
+            TestEqual(TEXT("A lethal hit stops at the charge threshold"), Enemy->GetHealth(), Threshold);
+            TestEqual(TEXT("Charge exposes three cores"), Enemy->GetActiveCoreCount(), 3);
+            TestEqual(TEXT("Body damage is blocked while charging"),
+                Enemy->TakeDamage(10.f, FDamageEvent(), Player->GetController(), Player), 0.f);
+            TInlineComponentArray<UStaticMeshComponent*> Parts(Enemy);
+            for (UStaticMeshComponent* Part : Parts)
+            {
+                if (Enemy->IsWeakPoint(Part))
+                {
+                    FPointDamageEvent Hit;
+                    Hit.HitInfo.Component = Part;
+                    Enemy->TakeDamage(Rules.BossCoreHealth, Hit, Player->GetController(), Player);
+                }
+            }
+            TestFalse(TEXT("Destroying every core interrupts charging"), Enemy->IsCharging());
+            TestFalse(TEXT("Interrupt prevents laser firing"), Enemy->IsFiringBeam());
+            TestEqual(TEXT("Interrupt prevents lighthouse damage"), Mode->LighthouseHP, TowerHP);
+            TestEqual(TEXT("Interrupt deals a fraction of max boss health"), Enemy->GetHealth(),
+                Threshold - MaxHealth * Rules.BossInterruptDamageFraction);
+            TestEqual(TEXT("Interrupt applies groggy duration"), Enemy->GetGroggyRemaining(), Rules.BossGroggyTime);
+            Enemy->Tick(Rules.BossGroggyTime * 0.5f);
+            TestTrue(TEXT("Boss remains staggered during the window"), Enemy->GetGroggyRemaining() > 0.f);
+            Enemy->Tick(Rules.BossGroggyTime);
+            TestEqual(TEXT("Groggy expires"), Enemy->GetGroggyRemaining(), 0.f);
+            TestFalse(TEXT("Boss does not charge again below the threshold"), Enemy->IsCharging());
+
+            ADGSeaMonster* TimeoutBoss = Enemy->GetWorld()->SpawnActor<ADGSeaMonster>(
+                FVector(2600.f, 0.f, 0.f), FRotator::ZeroRotator);
+            if (TestNotNull(TEXT("Boss for timeout path"), TimeoutBoss))
+            {
+                TimeoutBoss->Initialize(Rules.Boss, true, FVector::ZeroVector);
+                TimeoutBoss->TakeDamage(MaxHealth, FDamageEvent(), Player->GetController(), Player);
+                TimeoutBoss->Tick(Rules.BossChargeTime + 0.1f);
+                TestTrue(TEXT("Charge timeout starts the laser"), TimeoutBoss->IsFiringBeam());
+                TestEqual(TEXT("Starting the laser does not apply damage at once"), Mode->LighthouseHP, TowerHP);
+                TimeoutBoss->Tick(Rules.BossBeamDuration / 3.f);
+                TestEqual(TEXT("First third of the beam applies one third of the damage"), Mode->LighthouseHP,
+                    TowerHP - Rules.BossBeamDamage / 3.f);
+                TestFalse(TEXT("Boss does not howl during the laser"), TimeoutBoss->IsHowling());
+                TimeoutBoss->Tick(Rules.BossBeamDuration);
+                TestFalse(TEXT("Laser ends after its duration"), TimeoutBoss->IsFiringBeam());
+                TestEqual(TEXT("Laser deals its configured total damage"), Mode->LighthouseHP, TowerHP - Rules.BossBeamDamage);
+                TimeoutBoss->Destroy();
+            }
+        }
         Enemy->TakeDamage(TNumericLimits<float>::Max(), FDamageEvent(), Player->GetController(), Player);
+        if (Enemy->IsBoss())
+        {
+            TestTrue(TEXT("Zero health starts the retreat"), Enemy->IsRetreating());
+            const float StartDistance = Enemy->GetActorLocation().Size2D();
+            Enemy->Tick(Rules.BossRetreatTime * 0.5f);
+            Mode->Tick(0.f);
+            TestFalse(TEXT("Night continues while the boss retreats"), Mode->IsDay());
+            TestTrue(TEXT("The boss swims away from the lighthouse"), Enemy->GetActorLocation().Size2D() > StartDistance);
+            Enemy->Tick(Rules.BossRetreatTime);
+        }
     }
     TestTrue(TEXT("Boss was present in the wave"), bFoundBoss);
     TestTrue(TEXT("Kills awarded salvage"), Mode->Salvage > BeforeCombat);
@@ -72,7 +167,8 @@ bool FDGDayCycleTest::RunTest(const FString& Parameters)
 
     const auto MoveTo = [Player](const FVector& Station)
     {
-        Player->SetActorLocation(Station + FVector(0, -140, DGInterior::Floor + 100.f));
+        const float Inward = Station.X > 0.0 ? -140.f : 140.f;
+        Player->SetActorLocation(Station + FVector(Inward, 0, DGInterior::Floor + 100.f));
     };
     Mode->LighthouseHP = Rules.LighthouseHP - 20.f;
     const int32 BeforeRepair = Mode->Salvage;
@@ -84,15 +180,18 @@ bool FDGDayCycleTest::RunTest(const FString& Parameters)
 
     MoveTo(DGInterior::Workbench);
     Mode->Interact(*Player);
-    TestTrue(TEXT("First workshop visit offers weapon families"), Mode->IsChoosingFamily());
-    Mode->ChooseFamily(*Player, 0);
-    TestTrue(TEXT("First weapon choice unlocks sniper"), Player->Weapon->GetFamily() == EDGWeaponFamily::Sniper);
-    TestEqual(TEXT("Unlock starts at rank one"), Player->Weapon->GetRank(), 1);
-    Mode->Interact(*Player);
-    Mode->ChooseFamily(*Player, 0);
-    TestTrue(TEXT("Upgrade keeps the weapon family"), Player->Weapon->GetFamily() == EDGWeaponFamily::Sniper);
-    TestEqual(TEXT("Later workshop visit upgrades the same weapon"), Player->Weapon->GetRank(), 2);
-    TestEqual(TEXT("Workshop choice advances the selected branch"), Player->Weapon->GetBranchRank(0), 1);
+    TestTrue(TEXT("First workshop visit opens the upgrade nodes"), Mode->IsWorkshopOpen());
+    TestTrue(TEXT("The base weapon starts with no purchased nodes"), Player->Weapon->GetRank() == 1);
+    const int32 BeforeUpgrade = Mode->Salvage;
+    const int32 UpgradeCost = Player->Weapon->GetNodeCost(EDGWeaponNode::Damage);
+    Mode->SelectWorkshopItem(*Player, 0);
+    TestTrue(TEXT("The node upgrades the starting weapon"), Player->Weapon->GetFamily() == EDGWeaponFamily::Starter);
+    TestEqual(TEXT("First workshop purchase advances the damage node"), Player->Weapon->GetNodeRank(EDGWeaponNode::Damage), 1);
+    TestEqual(TEXT("Only the node price is charged"), Mode->Salvage, BeforeUpgrade - UpgradeCost);
+    Mode->BrowseWorkshop(*Player, 1);
+    TestEqual(TEXT("The base weapon can browse further nodes"), Mode->GetWorkshopPage(), 1);
+    TestTrue(TEXT("Former family unlocks can be bought for the base weapon"),
+        Player->Weapon->CanUpgradeNode(EDGWeaponNode::Precision) && Player->Weapon->CanUpgradeNode(EDGWeaponNode::Burst));
 
     MoveTo(DGInterior::Bed);
     const int32 LastNight = Mode->NightNumber;

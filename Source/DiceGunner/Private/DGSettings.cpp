@@ -1,5 +1,10 @@
 #include "DGSettings.h"
 
+const FDGWeaponUpgrade* UDGSettings::FindWeaponUpgrade(EDGWeaponNode Node) const
+{
+    return WeaponUpgrades.FindByPredicate([Node](const FDGWeaponUpgrade& Item) { return Item.Node == Node; });
+}
+
 const FDGWeaponFamily& UDGSettings::GetWeaponFamily(EDGWeaponFamily Family) const
 {
     switch (Family)

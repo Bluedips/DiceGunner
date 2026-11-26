@@ -2,11 +2,14 @@
 
 #include "Camera/PlayerCameraManager.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/ExponentialHeightFogComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "DGCombat.h"
+#include "DGStory.h"
 #include "Engine/DirectionalLight.h"
+#include "Engine/ExponentialHeightFog.h"
 #include "Engine/PointLight.h"
 #include "Engine/SkyLight.h"
 #include "Engine/StaticMeshActor.h"
@@ -61,6 +64,14 @@ void ADGDefenseMode::BuildInterior()
     Place(Bed + FVector(0, 0, 24), FVector(198, 130, 48), Wood, MetalMaterial);
     Place(Bed + FVector(0, 0, 55), FVector(188, 123, 18), FLinearColor(0.19f, 0.29f, 0.43f), nullptr);
     Place(Bed + FVector(-62, 0, 68), FVector(55, 104, 15), FLinearColor(0.72f, 0.63f, 0.48f), nullptr);
+    Place(Communicator + FVector(0, 0, 50), FVector(100, 68, 100), Slate, MetalMaterial);
+    Place(Communicator + FVector(0, 0, 114), FVector(85, 47, 26), FLinearColor(0.25f, 0.32f, 0.29f), MetalMaterial);
+    Place(Communicator + FVector(25, 0, 129), FVector(11, 11, 7), FLinearColor(1.f, 0.26f, 0.09f), BeaconMaterial);
+    Place(Communicator + FVector(-29, -11, 154), FVector(5, 5, 62), Slate, MetalMaterial);
+    Place(Radio + FVector(0, 0, 43), FVector(96, 74, 86), Wood, MetalMaterial);
+    Place(Radio + FVector(0, 0, 101), FVector(75, 49, 30), FLinearColor(0.43f, 0.23f, 0.09f), MetalMaterial);
+    Place(Radio + FVector(0, 23, 102), FVector(52, 6, 17), Slate, MetalMaterial);
+    Place(Radio + FVector(-28, 0, 129), FVector(4, 4, 40), Slate, MetalMaterial);
     Place(FVector(0, 0, 304), FVector(260, 48, 12), FLinearColor(1.f, 0.76f, 0.43f), BeaconMaterial);
     for (const float X : {-185.f, 180.f})
     {
@@ -77,41 +88,69 @@ void ADGDefenseMode::BuildInterior()
 
 void ADGDefenseMode::UpdateExteriorLighting() const
 {
+    if (OceanSurface)
+    {
+        OceanSurface->SetScalarParameterValue(TEXT("SurfaceBrightness"), bDay ? 1.f : 0.32f);
+        OceanSurface->SetScalarParameterValue(TEXT("Specular"), bDay ? 0.14f : 0.1f);
+    }
+    if (NightSkyDome)
+    {
+        NightSkyDome->SetActorHiddenInGame(bDay);
+    }
     if (ExteriorSun)
     {
-        ExteriorSun->GetComponent()->SetIntensity(bDay ? 3.5f : 0.55f);
+        ExteriorSun->SetActorRotation(bDay ? FRotator(-39.f, -42.f, 0.f) : FRotator(-22.f, -152.f, 0.f));
+        ExteriorSun->GetComponent()->SetIntensity(bDay ? 3.5f : 0.85f);
         ExteriorSun->GetComponent()->SetLightColor(bDay ? FLinearColor(1.f, 0.93f, 0.85f) : FLinearColor(0.56f, 0.72f, 1.f));
+        ExteriorSun->GetComponent()->SetVolumetricScatteringIntensity(bDay ? 1.f : 0.15f);
     }
     if (ExteriorSky)
     {
         ExteriorSky->GetLightComponent()->SetIntensity(bDay ? 1.1f : 0.38f);
+    }
+    if (ExteriorFog)
+    {
+        ExteriorFog->GetComponent()->SetFogInscatteringColor(
+            bDay ? FLinearColor(0.30f, 0.47f, 0.59f) : FLinearColor(0.004f, 0.010f, 0.022f));
+        ExteriorFog->GetComponent()->SetVolumetricFog(!bDay);
+    }
+    if (BeaconLamp)
+    {
+        BeaconLamp->PointLightComponent->SetIntensity(bDay ? 2700.f : 15000.f);
+    }
+    if (ShoreLight)
+    {
+        ShoreLight->PointLightComponent->SetIntensity(bDay ? 0.f : 3600.f);
     }
 }
 
 void ADGDefenseMode::StartDay()
 {
     bDay = true;
-    bChoosingFamily = false;
-    DayMessage = TEXT("Boss wave cleared.");
+    bWorkshopOpen = false;
+    DayMessage = NightNumber > 0 ? TEXT("Boss wave cleared.") : FString();
+    Salvage += FMath::Max(0, GetDefault<UDGStorySettings>()->DailyEnergy);
     UpdateExteriorLighting();
     if (APlayerController* Controller = GetWorld()->GetFirstPlayerController())
     {
         if (ADGDefender* Player = Cast<ADGDefender>(Controller->GetPawn()))
         {
-            Player->EnterPhase(FVector(-125, -156, RoomFloor + 100), FRotator(0, 0, 0), true);
+            Player->EnterPhase(DGInterior::Spawn, FRotator(0, -68, 0), true);
             if (Controller->PlayerCameraManager)
             {
                 Controller->PlayerCameraManager->StartCameraFade(1.f, 0.f, 0.55f, FLinearColor::Black);
             }
         }
     }
+    Story->BeginDay(GetDayNumber());
 }
 
 void ADGDefenseMode::StartNight()
 {
     RestTimer.Invalidate();
     bDay = false;
-    bChoosingFamily = false;
+    Story->EndDay();
+    bWorkshopOpen = false;
     bBreak = true;
     bBossWave = false;
     ++NightNumber;
@@ -134,7 +173,8 @@ EDGDayStation ADGDefenseMode::GetDayStation(const ADGDefender& Player) const
 {
     struct FStationLocation { EDGDayStation Station; FVector Position; };
     const FStationLocation Stations[] = {{EDGDayStation::Repair, RepairConsole},
-        {EDGDayStation::Workshop, Workbench}, {EDGDayStation::Bed, Bed}};
+        {EDGDayStation::Workshop, Workbench}, {EDGDayStation::Bed, Bed},
+        {EDGDayStation::Communicator, Communicator}, {EDGDayStation::Radio, Radio}};
     EDGDayStation Closest = EDGDayStation::None;
     double ClosestDistance = FMath::Square(GetDefault<UDGSettings>()->InteractionRange);
     for (const FStationLocation& Station : Stations)
@@ -154,17 +194,20 @@ bool ADGDefenseMode::Spend(int32 Cost)
     Cost = FMath::Max(0, Cost);
     if (Salvage < Cost)
     {
-        DayMessage = TEXT("Not enough salvage.");
+        DayMessage = TEXT("Not enough energy.");
         return false;
     }
     Salvage -= Cost;
     return true;
 }
 
-int32 ADGDefenseMode::GetUpgradeCost(const ADGDefender& Player) const
+void ADGDefenseMode::BrowseWorkshop(const ADGDefender& Player, int32 Direction)
 {
-    const FDGWeaponFamily& Family = GetDefault<UDGSettings>()->GetWeaponFamily(Player.Weapon->GetFamily());
-    return FMath::Max(0, Family.UpgradeCost) * FMath::Max(1, Player.Weapon->GetRank());
+    if (bDay && bWorkshopOpen && GetDayStation(Player) == EDGDayStation::Workshop)
+    {
+        const int32 PageCount = FMath::DivideAndRoundUp(Player.Weapon->GetAvailableNodes().Num(), WorkshopSlots);
+        WorkshopPage = FMath::Clamp(WorkshopPage + Direction, 0, FMath::Max(0, PageCount - 1));
+    }
 }
 
 void ADGDefenseMode::Interact(ADGDefender& Player)
@@ -173,14 +216,32 @@ void ADGDefenseMode::Interact(ADGDefender& Player)
     {
         return;
     }
+    if (Story->IsOpen())
+    {
+        Story->Advance();
+        return;
+    }
     const UDGSettings& Rules = *GetDefault<UDGSettings>();
     const EDGDayStation Station = GetDayStation(Player);
     if (Station != EDGDayStation::Workshop)
     {
-        bChoosingFamily = false;
+        bWorkshopOpen = false;
     }
     switch (Station)
     {
+    case EDGDayStation::Communicator:
+        if (Story->IsRinging())
+        {
+            Story->AnswerCall();
+        }
+        else
+        {
+            DayMessage = TEXT("No incoming call.");
+        }
+        break;
+    case EDGDayStation::Radio:
+        Story->TuneRadio();
+        break;
     case EDGDayStation::Repair:
         if (LighthouseHP >= Rules.LighthouseHP)
         {
@@ -193,23 +254,15 @@ void ADGDefenseMode::Interact(ADGDefender& Player)
         }
         break;
     case EDGDayStation::Workshop:
-    {
-        const EDGWeaponFamily Family = Player.Weapon->GetFamily();
-        if (Family == EDGWeaponFamily::Starter)
-        {
-            bChoosingFamily = !bChoosingFamily;
-        }
-        else if (Player.Weapon->GetRank() >= Rules.GetWeaponFamily(Family).MaxRank)
-        {
-            DayMessage = TEXT("Weapon is already at maximum rank.");
-        }
-        else
-        {
-            bChoosingFamily = !bChoosingFamily;
-        }
+        bWorkshopOpen = !bWorkshopOpen;
+        WorkshopPage = 0;
         break;
-    }
     case EDGDayStation::Bed:
+        if (Story->IsFirstBriefingRequired())
+        {
+            DayMessage = TEXT("Answer the communicator before sleeping.");
+            break;
+        }
         if (APlayerController* Controller = Player.GetController<APlayerController>())
         {
             if (Controller->PlayerCameraManager)
@@ -220,44 +273,30 @@ void ADGDefenseMode::Interact(ADGDefender& Player)
         GetWorldTimerManager().SetTimer(RestTimer, this, &ADGDefenseMode::StartNight, 0.8f, false);
         break;
     default:
-        DayMessage = TEXT("Approach the repair console, workbench or bed.");
+        DayMessage = TEXT("Approach a station to interact.");
         break;
     }
 }
 
-EDGWeaponFamily ADGDefenseMode::GetFamilyForSlot(int32 Slot)
+void ADGDefenseMode::SelectWorkshopItem(ADGDefender& Player, int32 Slot)
 {
-    constexpr EDGWeaponFamily Families[] = {EDGWeaponFamily::Sniper, EDGWeaponFamily::Shotgun, EDGWeaponFamily::AR};
-    return Slot >= 0 && Slot < UE_ARRAY_COUNT(Families) ? Families[Slot] : EDGWeaponFamily::Starter;
-}
-
-void ADGDefenseMode::ChooseFamily(ADGDefender& Player, int32 Slot)
-{
-    if (!bDay || !bChoosingFamily || GetDayStation(Player) != EDGDayStation::Workshop)
+    if (!bDay || !bWorkshopOpen || GetDayStation(Player) != EDGDayStation::Workshop)
     {
         return;
     }
-    const UDGSettings& Rules = *GetDefault<UDGSettings>();
-    const EDGWeaponFamily Current = Player.Weapon->GetFamily();
-    if (Current == EDGWeaponFamily::Starter)
+    const TArray<const FDGWeaponUpgrade*> Nodes = Player.Weapon->GetAvailableNodes();
+    const int32 Index = WorkshopPage * WorkshopSlots + Slot;
+    if (Slot < 0 || Slot >= WorkshopSlots || !Nodes.IsValidIndex(Index))
     {
-        const EDGWeaponFamily Family = GetFamilyForSlot(Slot);
-        const FDGWeaponFamily& Data = Rules.GetWeaponFamily(Family);
-        if (Family != EDGWeaponFamily::Starter && Spend(Data.UnlockCost))
-        {
-            Player.Weapon->EquipFamily(Family);
-            bChoosingFamily = false;
-            DayMessage = Data.Name + TEXT(" unlocked.");
-        }
+        return;
     }
-    else
+    const FDGWeaponUpgrade& Data = *Nodes[Index];
+    if (!Player.Weapon->CanUpgradeNode(Data.Node))
     {
-        const FDGWeaponFamily& Data = Rules.GetWeaponFamily(Current);
-        if (Slot >= 0 && Slot < 2 && Player.Weapon->GetRank() < Data.MaxRank && Spend(GetUpgradeCost(Player))
-            && Player.Weapon->UpgradeBranch(Slot))
-        {
-            DayMessage = Data.GetBranch(Slot).Name + TEXT(" upgraded.");
-            bChoosingFamily = false;
-        }
+        DayMessage = TEXT("This node is maxed or incompatible.");
+    }
+    else if (Spend(Player.Weapon->GetNodeCost(Data.Node)) && Player.Weapon->UpgradeNode(Data.Node))
+    {
+        DayMessage = Data.Name + (Data.MaxRank == 1 ? TEXT(" unlocked.") : TEXT(" upgraded."));
     }
 }

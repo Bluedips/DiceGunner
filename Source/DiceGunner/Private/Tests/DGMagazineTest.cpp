@@ -50,13 +50,13 @@ bool FDGMagazineTest::RunTest(const FString& Parameters)
     const float ConfiguredPitch = FMath::Clamp(GetDefault<UDGSettings>()->RecoilPitch, 0.f, 8.f);
     const double ExpectedPitch = FMath::Min(89.9, BeforeShot.Rotation.Pitch + ConfiguredPitch);
     TestTrue(TEXT("A shot applies the configured upward camera recoil"),
-        FMath::IsNearlyEqual(AfterShot.Rotation.Pitch, ExpectedPitch));
+        FMath::IsNearlyEqual(AfterShot.Rotation.Pitch, ExpectedPitch, 0.01));
     TestTrue(TEXT("Firing consumes exactly the first round and preserves the remaining order"),
         Weapon->GetLoadedRounds() == Expected);
     Weapon->Reload();
     TestTrue(TEXT("Manual reload starts"), Weapon->IsReloading());
     const TWeakObjectPtr<UDGWeapon> CurrentWeapon(Weapon);
-    ADD_LATENT_AUTOMATION_COMMAND(FDelayedFunctionLatentCommand([this, CurrentWeapon, BeforeShot]()
+    ADD_LATENT_AUTOMATION_COMMAND(FDelayedFunctionLatentCommand([this, CurrentWeapon, BeforeShot, AfterShot]()
     {
         UDGWeapon* Reloaded = CurrentWeapon.Get();
         if (!TestNotNull(TEXT("Reloaded weapon"), Reloaded))
@@ -67,10 +67,12 @@ bool FDGMagazineTest::RunTest(const FString& Parameters)
         FMinimalViewInfo Recovered;
         CastChecked<ADGDefender>(Reloaded->GetOwner())->CalcCamera(0.f, Recovered);
         const float RecoverySpeed = FMath::Max(0.1f, GetDefault<UDGSettings>()->RecoilRecoverySpeed);
-        if (RecoverySpeed >= 8.f)
+        const UDGSettings& Rules = *GetDefault<UDGSettings>();
+        if (RecoverySpeed >= 8.f && Rules.RecoilPitch > 0.f && Rules.RecoilDriftFraction > 0.f)
         {
-            TestTrue(TEXT("Camera aim returns after the recoil"),
-                FMath::IsNearlyEqual(Recovered.Rotation.Pitch, BeforeShot.Rotation.Pitch, 0.05));
+            TestTrue(TEXT("Camera partly recovers but retains a small aim offset"),
+                Recovered.Rotation.Pitch > BeforeShot.Rotation.Pitch
+                && Recovered.Rotation.Pitch < AfterShot.Rotation.Pitch);
         }
         const int32 Capacity = Reloaded->GetMagazineCapacity();
         TestTrue(TEXT("Reload rolls a one-to-six-round capacity"), Capacity >= 1 && Capacity <= 6);

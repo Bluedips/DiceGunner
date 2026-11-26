@@ -2,9 +2,19 @@
 
 #include "CanvasItem.h"
 #include "DGCombat.h"
+#include "DGStory.h"
 #include "Engine/Canvas.h"
+#include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
+#include "Fonts/CompositeFont.h"
 #include "GameFramework/PlayerController.h"
+#include "Misc/Paths.h"
+#include "Styling/CoreStyle.h"
+#include "Widgets/Layout/SBorder.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/SBoxPanel.h"
+#include "Widgets/SOverlay.h"
+#include "Widgets/Text/STextBlock.h"
 
 namespace
 {
@@ -17,6 +27,10 @@ void ADGDefenseHUD::DrawHUD()
     Super::DrawHUD();
     const ADGDefenseMode* Mode = GetWorld()->GetAuthGameMode<ADGDefenseMode>();
     const ADGDefender* Player = Cast<ADGDefender>(GetOwningPawn());
+    if (!Mode || !Mode->IsDay() || !Mode->GetStory().IsOpen())
+    {
+        ClearStory();
+    }
     if (!Mode || !Player || !Canvas)
     {
         return;
@@ -26,6 +40,7 @@ void ADGDefenseHUD::DrawHUD()
     const UDGProgression& Progress = *Player->Progression;
     const UDGWeapon& Weapon = *Player->Weapon;
     const FDGWeaponFamily& Family = Rules.GetWeaponFamily(Weapon.GetFamily());
+    const bool bMultiProjectile = Family.MaxPellets > 1 || Weapon.GetNodeRank(EDGWeaponNode::Pellets) > 0;
     const FLinearColor Ivory(1.f, 0.95f, 0.85f);
     const FLinearColor Gold(1.f, 0.72f, 0.28f);
     const FLinearColor Panel(0.012f, 0.025f, 0.038f, 0.88f);
@@ -42,11 +57,11 @@ void ADGDefenseHUD::DrawHUD()
             ? TEXT("BOSS WAVE") : TEXT("Wave"), NextWave, FMath::CeilToInt(Mode->PhaseTime))
         : FString::Printf(TEXT("%s %d    /    %d threats"), Mode->bBossWave ? TEXT("BOSS WAVE") : TEXT("Wave"),
             Mode->Wave, Mode->PendingEnemies + Mode->LivingEnemies());
-    DrawText(Mode->IsDay() ? FString::Printf(TEXT("DAY %d"), Mode->NightNumber)
+    DrawText(Mode->IsDay() ? FString::Printf(TEXT("DAY %d"), Mode->GetDayNumber())
         : FString::Printf(TEXT("NIGHT %d   |   %s"), Mode->NightNumber, *Phase), Gold, 32, 70, nullptr, 1.1f);
     DrawText(FString::Printf(TEXT("Level %d    XP %d / %d"), Progress.Level, Progress.XP, Progress.XPNeeded()),
         Ivory, 32, 100);
-    DrawText(FString::Printf(TEXT("SALVAGE   %d"), Mode->Salvage), Gold, 32, 126);
+    DrawText(FString::Printf(TEXT("ENERGY   %d"), Mode->Salvage), Gold, 32, 126);
     if (Mode->IsDay())
     {
         DrawDayHUD(*Mode, *Player);
@@ -72,7 +87,7 @@ void ADGDefenseHUD::DrawHUD()
     if (DiceRows > 0)
     {
         const FDGDiceFace NextRound = Progress.ResolveRound(Rounds[0]);
-        const TCHAR* DamageLabel = Family.MaxPellets > 1 ? TEXT("damage/pellet") : TEXT("damage");
+        const TCHAR* DamageLabel = bMultiProjectile ? TEXT("damage/projectile") : TEXT("damage");
         FString Preview = FString::Printf(TEXT("NEXT   %d   /   %.0f %s"),
             Rounds[0], Weapon.GetRoundDamage(NextRound), DamageLabel);
         if (NextRound.SplashRadius > 0.f)
@@ -91,11 +106,11 @@ void ADGDefenseHUD::DrawHUD()
     {
         DrawText(bReloading ? TEXT("ROLLING NEW ROUNDS") : TEXT("MAGAZINE EMPTY"), Ivory, DiceX + 14, DiceY + 11);
     }
-    DrawText(Family.AimFOV > 0.f ? TEXT("WASD Move | LMB Fire | RMB Scope | R Reload")
+    DrawText(Weapon.GetScopeFOV() > 0.f ? TEXT("WASD Move | LMB Fire | RMB Scope | R Reload")
         : TEXT("WASD Move   |   Mouse Aim   |   LMB Fire   |   R Reload"), Ivory, 18, 174);
     if (!Family.Name.IsEmpty())
     {
-        const FString Detail = Family.MaxPellets > 1 && Weapon.GetLastPelletCount() > 0
+        const FString Detail = bMultiProjectile && Weapon.GetLastPelletCount() > 0
             ? FString::Printf(TEXT("   /   %d pellets"), Weapon.GetLastPelletCount()) : FString();
         DrawText(FString::Printf(TEXT("%s   Lv.%d%s"), *Family.Name, Weapon.GetRank(), *Detail), Gold, 32, AmmoY - 24);
     }
@@ -115,6 +130,8 @@ void ADGDefenseHUD::DrawHUD()
     }
 
     DrawEnemyWarnings(*Mode);
+    DrawBossHealth(*Mode);
+    DrawFloatingDamage();
     if (Player->IsAiming())
     {
         const float Radius = FMath::Min(X, Y) * 0.67f;
@@ -148,6 +165,25 @@ void ADGDefenseHUD::DrawHUD()
     }
 }
 
+void ADGDefenseHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+    ClearStory();
+    Super::EndPlay(EndPlayReason);
+}
+
+void ADGDefenseHUD::ClearStory()
+{
+    if (StoryOverlay)
+    {
+        if (UGameViewportClient* Viewport = GetWorld()->GetGameViewport())
+        {
+            Viewport->RemoveViewportWidgetContent(StoryOverlay.ToSharedRef());
+        }
+        StoryOverlay.Reset();
+        DisplayedStoryLine = INDEX_NONE;
+    }
+}
+
 void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Player)
 {
     const UDGSettings& Rules = *GetDefault<UDGSettings>();
@@ -157,10 +193,19 @@ void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Pl
     const float X = Canvas->ClipX * 0.5f;
     const float Y = Canvas->ClipY * 0.5f;
     const EDGDayStation Station = Mode.GetDayStation(Player);
-    const EDGWeaponFamily Current = Player.Weapon->GetFamily();
+    const UDGStory& Story = Mode.GetStory();
+    if (Story.IsOpen())
+    {
+        DrawStory(Story);
+        return;
+    }
     DrawText(TEXT("WASD Move   |   E Interact"), Ivory, 18, 174);
+    if (Story.IsRinging())
+    {
+        DrawText(TEXT("INCOMING CALL   |   COMMUNICATOR"), Gold, 18, 204);
+    }
     DrawRect(Ivory, X - 2, Y - 2, 4, 4);
-    if (!Mode.IsResting() && !Mode.IsChoosingFamily())
+    if (!Mode.IsResting() && !Mode.IsWorkshopOpen())
     {
         const auto LabelStation = [this, Ivory](const FVector& StationPosition, const TCHAR* Name)
         {
@@ -179,46 +224,43 @@ void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Pl
         LabelStation(DGInterior::RepairConsole, TEXT("REPAIR"));
         LabelStation(DGInterior::Workbench, TEXT("WORKBENCH"));
         LabelStation(DGInterior::Bed, TEXT("BED"));
+        LabelStation(DGInterior::Communicator, Story.IsRinging() ? TEXT("COMMUNICATOR  !") : TEXT("COMMUNICATOR"));
+        LabelStation(DGInterior::Radio, TEXT("RADIO"));
     }
-    if (Mode.IsChoosingFamily() && Station == EDGDayStation::Workshop)
+    if (Mode.IsWorkshopOpen() && Station == EDGDayStation::Workshop)
     {
         const float Width = FMath::Min(510.f, Canvas->ClipX - 32.f);
         const float MenuX = X - Width * 0.5f;
-        const bool bUnlocking = Current == EDGWeaponFamily::Starter;
-        const float Height = bUnlocking ? 246.f : 265.f;
+        const float Height = 265.f;
         const float MenuY = Y - Height * 0.5f;
         DrawRect(Panel, MenuX, MenuY, Width, Height);
         DrawRect(Gold, MenuX, MenuY, Width, 3.f);
-        if (bUnlocking)
+        const TArray<const FDGWeaponUpgrade*> Nodes = Player.Weapon->GetAvailableNodes();
+        const int32 Page = Mode.GetWorkshopPage();
+        const int32 PageCount = FMath::Max(1, FMath::DivideAndRoundUp(Nodes.Num(), Mode.WorkshopSlots));
+        DrawText(FString::Printf(TEXT("WEAPON UPGRADES   /   %d energy"), Mode.Salvage),
+            Gold, MenuX + 20, MenuY + 18, nullptr, 1.25f);
+        DrawText(FString::Printf(TEXT("Q / F  Browse   %d / %d     E  Close"), Page + 1, PageCount),
+            Ivory, MenuX + 20, MenuY + 51);
+        for (int32 Slot = 0; Slot < Mode.WorkshopSlots; ++Slot)
         {
-            DrawText(TEXT("CHOOSE YOUR WEAPON FAMILY"), Gold, MenuX + 20, MenuY + 18, nullptr, 1.3f);
-            DrawText(TEXT("Your choice determines all later weapon upgrades."), Ivory, MenuX + 20, MenuY + 52);
-            const TCHAR* Descriptions[] = {TEXT("High damage and long range"), TEXT("Wide spread with multiple pellets"),
-                TEXT("Hold fire for automatic shots")};
-            for (int32 Slot = 0; Slot < 3; ++Slot)
+            const int32 Index = Page * Mode.WorkshopSlots + Slot;
+            if (!Nodes.IsValidIndex(Index))
             {
-                const FDGWeaponFamily& Family = Rules.GetWeaponFamily(Mode.GetFamilyForSlot(Slot));
-                const float Row = MenuY + 83.f + Slot * 51.f;
-                DrawText(FString::Printf(TEXT("[%d]  %s   /   %d salvage"), Slot + 1, *Family.Name, Family.UnlockCost),
-                    Gold, MenuX + 20, Row);
-                DrawText(Descriptions[Slot], Ivory, MenuX + 48, Row + 20);
+                break;
             }
-        }
-        else
-        {
-            const FDGWeaponFamily& Family = Rules.GetWeaponFamily(Current);
-            DrawText(FString::Printf(TEXT("UPGRADE %s   /   %d salvage"), *Family.Name, Mode.GetUpgradeCost(Player)),
-                Gold, MenuX + 20, MenuY + 18, nullptr, 1.25f);
-            DrawText(TEXT("Mix paths or finish one for mastery."), Ivory, MenuX + 20, MenuY + 51);
-            for (int32 Slot = 0; Slot < 2; ++Slot)
-            {
-                const FDGWeaponBranch& Branch = Family.GetBranch(Slot);
-                const float Row = MenuY + 83.f + Slot * 82.f;
-                DrawText(FString::Printf(TEXT("[%d]  %s   %d/%d"), Slot + 1, *Branch.Name,
-                    Player.Weapon->GetBranchRank(Slot), FMath::Max(1, Family.MaxRank - 1)), Gold, MenuX + 20, Row);
-                DrawText(Branch.Description, Ivory, MenuX + 20, Row + 22.f);
-                DrawText(Branch.Mastery, Ivory, MenuX + 20, Row + 44.f);
-            }
+            const FDGWeaponUpgrade& Node = *Nodes[Index];
+            const int32 Rank = Player.Weapon->GetNodeRank(Node.Node);
+            const bool bAvailable = Player.Weapon->CanUpgradeNode(Node.Node);
+            const FString Progress = Node.MaxRank <= 1
+                ? (Rank > 0 ? TEXT("Unlocked") : TEXT("Unlock"))
+                : FString::Printf(TEXT("Rank %d/%d"), Rank, Node.MaxRank);
+            const FString Cost = bAvailable ? FString::Printf(TEXT("%d energy"), Player.Weapon->GetNodeCost(Node.Node))
+                : (Rank >= FMath::Max(1, Node.MaxRank) ? TEXT("Complete") : TEXT("Incompatible"));
+            const float Row = MenuY + 83.f + Slot * 55.f;
+            DrawText(FString::Printf(TEXT("[%d]  %s   /   %s   /   %s"), Slot + 1, *Node.Name, *Progress, *Cost),
+                bAvailable ? Gold : Ivory, MenuX + 20, Row);
+            DrawText(Node.Description, Ivory, MenuX + 20, Row + 22.f);
         }
     }
     else
@@ -232,34 +274,23 @@ void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Pl
         {
             switch (Station)
             {
+            case EDGDayStation::Communicator:
+                Prompt = Story.IsRinging() ? TEXT("[E] Answer the communicator") : TEXT("Communicator   /   Standby");
+                break;
+            case EDGDayStation::Radio:
+                Prompt = TEXT("[E] Listen to the radio");
+                break;
             case EDGDayStation::Repair:
-                Prompt = FString::Printf(TEXT("[E] Repair lighthouse   /   %d salvage"), Rules.RepairCost);
+                Prompt = FString::Printf(TEXT("[E] Repair lighthouse   /   %d energy"), Rules.RepairCost);
                 break;
             case EDGDayStation::Workshop:
-                if (Current == EDGWeaponFamily::Starter)
-                {
-                    Prompt = TEXT("[E] Choose a weapon family");
-                }
-                else
-                {
-                    const FDGWeaponFamily& Family = Rules.GetWeaponFamily(Current);
-                    Prompt = Player.Weapon->GetRank() >= Family.MaxRank
-                        ? FString::Printf(TEXT("%s   /   Max rank"), *Family.Name)
-                        : FString::Printf(TEXT("[E] Choose %s Lv.%d upgrade   /   %d salvage"),
-                            *Family.Name, Player.Weapon->GetRank() + 1, Mode.GetUpgradeCost(Player));
-                    if (Current != EDGWeaponFamily::Sniper && Player.Weapon->GetRank() < Family.MaxRank)
-                    {
-                        DrawText(FString::Printf(TEXT("Projectile speed   %.0f to %.0f m/s"),
-                            Player.Weapon->GetProjectileSpeed() / 100.f, Player.Weapon->GetProjectileSpeed(1) / 100.f),
-                            Ivory, X - 140.f, Canvas->ClipY - 151.f);
-                    }
-                }
+                Prompt = TEXT("[E] Open weapon upgrades");
                 break;
             case EDGDayStation::Bed:
-                Prompt = TEXT("[E] Sleep until night");
+                Prompt = Story.IsFirstBriefingRequired() ? TEXT("Briefing required before sleeping") : TEXT("[E] Sleep until night");
                 break;
             default:
-                Prompt = TEXT("Approach the repair console, workbench or bed.");
+                Prompt = TEXT("Approach a station to interact.");
                 break;
             }
         }
@@ -271,6 +302,71 @@ void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Pl
     {
         DrawText(Mode.GetDayMessage(), Ivory, 20, Canvas->ClipY - 49.f);
     }
+}
+
+void ADGDefenseHUD::DrawStory(const UDGStory& Story)
+{
+    if (DisplayedStoryLine == Story.GetLineIndex())
+    {
+        return;
+    }
+    ClearStory();
+    UGameViewportClient* Viewport = GetWorld()->GetGameViewport();
+    if (!Viewport)
+    {
+        return;
+    }
+
+    const FDGStoryLine& Line = Story.GetLine();
+    const float Width = FMath::Min(830.f, Canvas->ClipX - 36.f);
+    static const TSharedRef<FCompositeFont> StoryFont = []()
+    {
+        const TSharedRef<FCompositeFont> Font = MakeShared<FCompositeFont>();
+        Font->DefaultTypeface.Fonts.Emplace(TEXT("Regular"),
+            FPaths::EngineContentDir() / TEXT("Slate/Fonts/DroidSansFallback.ttf"),
+            EFontHinting::Default, EFontLoadingPolicy::LazyLoad);
+        return Font;
+    }();
+    const FLinearColor Accent = Story.IsRadioOpen() ? FLinearColor(0.43f, 0.78f, 0.74f)
+        : FLinearColor(1.f, 0.72f, 0.28f);
+    const FLinearColor Ivory(1.f, 0.95f, 0.85f);
+    const FText Prompt = FText::FromString(FString::Printf(TEXT("[E] %s   /   %d of %d"),
+        Story.GetLineIndex() + 1 == Story.GetLineCount() ? TEXT("Close") : TEXT("Continue"),
+        Story.GetLineIndex() + 1, Story.GetLineCount()));
+    StoryOverlay = SNew(SOverlay).Visibility(EVisibility::HitTestInvisible)
+        + SOverlay::Slot().VAlign(VAlign_Bottom).HAlign(HAlign_Center).Padding(0, 0, 0, 28)
+        [
+            SNew(SBox).WidthOverride(Width)
+            [
+                SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush(TEXT("WhiteBrush")))
+                .BorderBackgroundColor(FLinearColor(0.014f, 0.025f, 0.037f, 0.96f))
+                .Padding(FMargin(24.f, 14.f))
+                [
+                    SNew(SVerticalBox)
+                    + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 9)
+                    [
+                        SNew(STextBlock).Text(FText::FromString(Story.IsRadioOpen() ? TEXT("RADIO") : TEXT("COMMUNICATOR")))
+                        .ColorAndOpacity(Accent)
+                    ]
+                    + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 9)
+                    [
+                        SNew(STextBlock).Text(FText::FromString(Line.Speaker)).ColorAndOpacity(Accent)
+                        .Font(FSlateFontInfo(StoryFont, 21.f, TEXT("Regular")))
+                    ]
+                    + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 13)
+                    [
+                        SNew(STextBlock).Text(FText::FromString(Line.Text)).ColorAndOpacity(Ivory)
+                        .Font(FSlateFontInfo(StoryFont, 19.f, TEXT("Regular"))).AutoWrapText(true)
+                    ]
+                    + SVerticalBox::Slot().AutoHeight()
+                    [
+                        SNew(STextBlock).Text(Prompt).ColorAndOpacity(Accent)
+                    ]
+                ]
+            ]
+        ];
+    Viewport->AddViewportWidgetContent(StoryOverlay.ToSharedRef(), 20);
+    DisplayedStoryLine = Story.GetLineIndex();
 }
 
 void ADGDefenseHUD::DrawAccessoryChoices(const UDGProgression& Progress)
@@ -378,19 +474,45 @@ void ADGDefenseHUD::DrawEnemyWarnings(const ADGDefenseMode& Mode)
         DrawLine(Start.X, Start.Y, End.X, End.Y, FLinearColor(0.015f, 0.025f, 0.035f), 5.f);
         DrawLine(Start.X, Start.Y, End.X, End.Y, Color, 2.f);
     };
+    const auto IsOnScreen = [this](const FVector& Point)
+    {
+        return Point.X >= 0.0 && Point.X < Canvas->ClipX && Point.Y >= 0.0 && Point.Y < Canvas->ClipY;
+    };
 
     for (const ADGSeaMonster* Enemy : Mode.GetLivingEnemies())
     {
-        if (!IsValid(Enemy))
+        if (!IsValid(Enemy) || Enemy->IsDiving())
         {
             continue;
         }
 
-        const FVector Target = Enemy->GetActorLocation() + FVector::UpVector * (65.0 * Enemy->GetActorScale3D().Z);
+        const bool bBoss = Enemy->IsBoss();
+        const FVector Head = Enemy->GetHeadMarkerLocation();
+        const FVector Target = bBoss ? Head : Enemy->GetActorLocation();
         const FVector Local = ViewOrientation.UnrotateVector(Target - ViewLocation);
-        const FLinearColor Color = Enemy->IsBoss() ? FLinearColor(1.f, 0.14f, 0.17f) : FLinearColor(1.f, 0.7f, 0.12f);
-        const double Size = Enemy->IsBoss() ? 14.0 : 10.0;
-        if (Local.X > 1.0)
+        const FLinearColor Color = bBoss ? FLinearColor(1.f, 0.14f, 0.17f) : FLinearColor(1.f, 0.7f, 0.12f);
+        const double Size = bBoss ? 14.0 : 10.0;
+        if (!bBoss)
+        {
+            const bool bHeadInFront = ViewOrientation.UnrotateVector(Head - ViewLocation).X > 1.0;
+            const FVector ProjectedHead = bHeadInFront ? Project(Head) : FVector::ZeroVector;
+            const bool bHeadVisible = bHeadInFront && IsOnScreen(ProjectedHead);
+            const bool bBodyVisible = Local.X > 1.0 && IsOnScreen(Project(Target));
+            if (bHeadVisible)
+            {
+                constexpr float BarWidth = 48.f;
+                const float BarX = FMath::Clamp(ProjectedHead.X - BarWidth * 0.5, 0.0, FMath::Max(0.f, Canvas->ClipX - BarWidth));
+                const float BarY = FMath::Max(0.0, ProjectedHead.Y - 12.0);
+                const float Fraction = FMath::Clamp(Enemy->GetHealth() / Enemy->GetMaxHealth(), 0.f, 1.f);
+                DrawRect(FLinearColor(0.025f, 0.014f, 0.019f, 0.92f), BarX, BarY, BarWidth, 7.f);
+                DrawRect(FLinearColor(0.96f, 0.22f, 0.20f), BarX + 1.f, BarY + 1.f, (BarWidth - 2.f) * Fraction, 5.f);
+            }
+            if (bHeadVisible || bBodyVisible)
+            {
+                continue;
+            }
+        }
+        if (bBoss && Local.X > 1.0)
         {
             const FVector Projected = Project(Target);
             const FVector2D Point(Projected.X, Projected.Y);
@@ -432,5 +554,102 @@ void ADGDefenseHUD::DrawEnemyWarnings(const ADGDefenseMode& Mode)
         const FVector2D Side = FVector2D(-Direction.Y, Direction.X) * (Size * 0.65);
         DrawSegment(Base + Side, Tip, Color);
         DrawSegment(Tip, Base - Side, Color);
+    }
+}
+
+void ADGDefenseHUD::DrawBossHealth(const ADGDefenseMode& Mode)
+{
+    const ADGSeaMonster* Boss = nullptr;
+    for (const ADGSeaMonster* Enemy : Mode.GetLivingEnemies())
+    {
+        if (IsValid(Enemy) && Enemy->IsBoss())
+        {
+            Boss = Enemy;
+            break;
+        }
+    }
+    if (!Boss)
+    {
+        return;
+    }
+    const float Width = FMath::Min(396.f, Canvas->ClipX - 36.f);
+    const float Left = (Canvas->ClipX - Width) * 0.5f;
+    const float Top = Canvas->ClipX >= 1180.f ? 18.f : 198.f;
+    const float Fraction = FMath::Clamp(Boss->GetHealth() / Boss->GetMaxHealth(), 0.f, 1.f);
+    DrawRect(FLinearColor(0.03f, 0.015f, 0.023f, 0.93f), Left, Top, Width, 55.f);
+    DrawText(TEXT("ABYSSAL WARDEN"), FLinearColor(1.f, 0.51f, 0.43f), Left + 12.f, Top + 8.f);
+    const FString HP = FString::Printf(TEXT("%d / %d"),
+        FMath::CeilToInt(Boss->GetHealth()), FMath::CeilToInt(Boss->GetMaxHealth()));
+    float TextWidth = 0.f;
+    float TextHeight = 0.f;
+    GetTextSize(HP, TextWidth, TextHeight);
+    DrawText(HP, FLinearColor::White, Left + Width - TextWidth - 12.f, Top + 8.f);
+    DrawRect(FLinearColor(0.15f, 0.046f, 0.059f), Left + 12.f, Top + 34.f, Width - 24.f, 9.f);
+    DrawRect(FLinearColor(0.97f, 0.16f, 0.23f), Left + 12.f, Top + 34.f, (Width - 24.f) * Fraction, 9.f);
+    if (Boss->IsRetreating() || Boss->IsDiving() || Boss->IsCharging() || Boss->IsFiringBeam() || Boss->IsHowling()
+        || Boss->GetGroggyRemaining() > 0.f)
+    {
+        DrawRect(FLinearColor(0.03f, 0.015f, 0.023f, 0.93f), Left, Top + 55.f, Width, 35.f);
+        const FString Status = Boss->IsRetreating() ? FString(TEXT("BOSS RETREATING"))
+            : Boss->IsDiving() ? FString(TEXT("BOSS DIVING")) : Boss->IsCharging()
+            ? FString::Printf(TEXT("IMMUNE   %.1fs   /   Destroy cores: %d"), Boss->GetChargeRemaining(), Boss->GetActiveCoreCount())
+            : Boss->IsFiringBeam() ? FString(TEXT("LASER FIRING"))
+            : Boss->IsHowling() ? FString(TEXT("HOWLING   /   REINFORCEMENTS INCOMING"))
+                : FString::Printf(TEXT("STAGGERED   %.1fs"), Boss->GetGroggyRemaining());
+        DrawText(Status, FLinearColor(0.3f, 0.93f, 1.f), Left + 12.f, Top + 61.f);
+    }
+}
+
+void ADGDefenseHUD::ShowDamage(ADGSeaMonster& Enemy, float Amount)
+{
+    constexpr int32 MaxDamageLabels = 64;
+    const double Now = GetWorld()->GetTimeSeconds();
+    for (int32 Index = FloatingDamage.Num() - 1; Index >= 0 && Now - FloatingDamage[Index].StartedAt < 0.07; --Index)
+    {
+        FFloatingDamage& Entry = FloatingDamage[Index];
+        if (Entry.Target.Get() == &Enemy)
+        {
+            Entry.Amount += Amount;
+            return;
+        }
+    }
+    if (FloatingDamage.Num() >= MaxDamageLabels)
+    {
+        FloatingDamage.RemoveAt(0);
+    }
+    const float Side = FloatingDamage.Num() % 2 == 0 ? 1.f : -1.f;
+    FloatingDamage.Add({&Enemy, Enemy.GetHeadMarkerLocation(), Amount, Now, Side, Enemy.IsBoss()});
+}
+
+void ADGDefenseHUD::DrawFloatingDamage()
+{
+    constexpr double Lifetime = 0.95;
+    const double Now = GetWorld()->GetTimeSeconds();
+    FloatingDamage.RemoveAll([Now](const FFloatingDamage& Entry)
+    {
+        return Now - Entry.StartedAt >= Lifetime;
+    });
+    for (const FFloatingDamage& Entry : FloatingDamage)
+    {
+        const FVector Projected = Project(Entry.Location);
+        if (Projected.Z <= 0.0 || Projected.X < 0.0 || Projected.X > Canvas->ClipX
+            || Projected.Y < 0.0 || Projected.Y > Canvas->ClipY)
+        {
+            continue;
+        }
+        const float Age = (Now - Entry.StartedAt) / Lifetime;
+        const float Alpha = 1.f - FMath::SmoothStep(0.37f, 1.f, Age);
+        const float Scale = Entry.bBoss ? 1.35f : 1.18f;
+        const FString Number = Entry.Amount < 0.1f ? TEXT("<0.1")
+            : FMath::IsNearlyEqual(Entry.Amount, FMath::RoundToFloat(Entry.Amount), 0.01f)
+                ? FString::FromInt(FMath::RoundToInt(Entry.Amount)) : FString::Printf(TEXT("%.1f"), Entry.Amount);
+        float Width = 0.f;
+        float Height = 0.f;
+        GetTextSize(Number, Width, Height, nullptr, Scale);
+        const float X = Projected.X - Width * 0.5f + Entry.Side * (24.f + Age * 22.f);
+        const float Y = Projected.Y - Height - Age * 45.f;
+        DrawText(Number, FLinearColor(0.015f, 0.01f, 0.012f, Alpha), X + 1.f, Y + 2.f, nullptr, Scale);
+        DrawText(Number, Entry.bBoss ? FLinearColor(1.f, 0.45f, 0.3f, Alpha) : FLinearColor(1.f, 0.9f, 0.59f, Alpha),
+            X, Y, nullptr, Scale);
     }
 }

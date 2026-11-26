@@ -4,6 +4,7 @@
 #include "Engine/OverlapResult.h"
 #include "DGDefense.h"
 #include "DGProjectile.h"
+#include "DGImpactEffect.h"
 #include "DGSettings.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/World.h"
@@ -116,10 +117,8 @@ void UDGWeapon::BeginPlay()
 
 void UDGWeapon::LoadMagazine()
 {
-    const FDGWeaponFamily& Data = GetDefault<UDGSettings>()->GetWeaponFamily(Family);
-    const int32 Minimum = FMath::Clamp(1 + BranchTotal(&FDGWeaponBranch::MinMagazinePerRank), 1, DiceSides);
-    MagazineCapacity = GetCapstone() == EDGWeaponCapstone::Precision ? 1
-        : FMath::RandRange(Minimum, DiceSides) * FMath::Clamp(Data.MagazineMultiplier, 1, DiceSides);
+    MagazineCapacity = GetNodeRank(EDGWeaponNode::Precision) > 0 ? 1
+        : FMath::RandRange(1, DiceSides) * GetMagazineMultiplier();
     ++MagazineGeneration;
     AutoReloadAfter = 0.0;
     LoadedRounds.Reset(MagazineCapacity);
@@ -143,77 +142,106 @@ float UDGWeapon::GetRoundDamage(const FDGDiceFace& Face) const
 {
     const UDGSettings& Rules = *GetDefault<UDGSettings>();
     const FDGWeaponFamily& Data = Rules.GetWeaponFamily(Family);
-    const float BranchScale = FMath::Max(0.05f, 1.f + BranchTotal(&FDGWeaponBranch::DamageScalePerRank));
-    return Rules.ShotDamage * Face.DamageMultiplier * Data.DamageScale * BranchScale
-        * (1.f + FMath::Max(0, GetRank() - 1) * Data.DamagePerRank);
+    return Rules.ShotDamage * Face.DamageMultiplier * Data.DamageScale
+        * FMath::Max(0.05f, 1.f + NodeValue(EDGWeaponNode::Damage));
 }
 
-float UDGWeapon::GetProjectileSpeed(int32 RankOffset) const
+float UDGWeapon::GetProjectileSpeed() const
 {
     const FDGWeaponFamily& Data = GetDefault<UDGSettings>()->GetWeaponFamily(Family);
-    const int32 Upgrades = FMath::Max(0, GetRank() + RankOffset - 1);
-    return FMath::Max(100.f, Data.ProjectileSpeed * (1.f + Upgrades * Data.ProjectileSpeedPerRank));
+    return FMath::Max(100.f, Data.ProjectileSpeed * (1.f + NodeValue(EDGWeaponNode::Velocity)));
 }
 
 float UDGWeapon::GetProjectileGravityScale() const
 {
     const FDGWeaponFamily& Data = GetDefault<UDGSettings>()->GetWeaponFamily(Family);
-    return FMath::Max(0.f, Data.ProjectileGravityScale + FMath::Max(0, GetRank() - 1) * Data.ProjectileGravityPerRank);
+    return FMath::Max(0.f, Data.ProjectileGravityScale - NodeValue(EDGWeaponNode::Gravity));
 }
 
 int32 UDGWeapon::GetRank() const
 {
-    return Family == EDGWeaponFamily::Starter ? 0 : 1 + BranchRanks[0] + BranchRanks[1];
-}
-
-int32 UDGWeapon::GetBranchRank(int32 Slot) const
-{
-    return Slot >= 0 && Slot < UE_ARRAY_COUNT(BranchRanks) ? BranchRanks[Slot] : 0;
-}
-
-float UDGWeapon::BranchTotal(float FDGWeaponBranch::* Field) const
-{
-    const FDGWeaponFamily& Data = GetDefault<UDGSettings>()->GetWeaponFamily(Family);
-    return BranchRanks[0] * (Data.FirstBranch.*Field) + BranchRanks[1] * (Data.SecondBranch.*Field);
-}
-
-int32 UDGWeapon::BranchTotal(int32 FDGWeaponBranch::* Field) const
-{
-    const FDGWeaponFamily& Data = GetDefault<UDGSettings>()->GetWeaponFamily(Family);
-    return BranchRanks[0] * (Data.FirstBranch.*Field) + BranchRanks[1] * (Data.SecondBranch.*Field);
-}
-
-EDGWeaponCapstone UDGWeapon::GetCapstone() const
-{
-    const FDGWeaponFamily& Data = GetDefault<UDGSettings>()->GetWeaponFamily(Family);
-    const int32 Required = FMath::Max(1, Data.MaxRank - 1);
-    for (int32 Slot = 0; Slot < UE_ARRAY_COUNT(BranchRanks); ++Slot)
+    int32 Rank = 1;
+    for (const auto& Pair : NodeRanks)
     {
-        if (BranchRanks[Slot] >= Required)
+        Rank += Pair.Value;
+    }
+    return Rank;
+}
+
+int32 UDGWeapon::GetNodeRank(EDGWeaponNode Node) const
+{
+    return NodeRanks.FindRef(Node);
+}
+
+float UDGWeapon::NodeValue(EDGWeaponNode Node) const
+{
+    const FDGWeaponUpgrade* Data = GetDefault<UDGSettings>()->FindWeaponUpgrade(Node);
+    return Data ? Data->Value * GetNodeRank(Node) : 0.f;
+}
+
+TArray<const FDGWeaponUpgrade*> UDGWeapon::GetAvailableNodes() const
+{
+    TArray<const FDGWeaponUpgrade*> Nodes;
+    for (const FDGWeaponUpgrade& Data : GetDefault<UDGSettings>()->WeaponUpgrades)
+    {
+        if ((Data.RequiredFamily == EDGWeaponFamily::Starter || Data.RequiredFamily == Family)
+            && (!Data.ProjectileOnly || Family != EDGWeaponFamily::Sniper))
         {
-            return Data.GetBranch(Slot).Capstone;
+            Nodes.Add(&Data);
         }
     }
-    return EDGWeaponCapstone::None;
+    return Nodes;
+}
+
+int32 UDGWeapon::GetNodeCost(EDGWeaponNode Node) const
+{
+    const FDGWeaponUpgrade* Data = GetDefault<UDGSettings>()->FindWeaponUpgrade(Node);
+    return Data ? FMath::Max(0, Data->Cost) + FMath::Max(0, Data->CostPerRank) * GetNodeRank(Node) : 0;
+}
+
+bool UDGWeapon::CanUpgradeNode(EDGWeaponNode Node) const
+{
+    const FDGWeaponUpgrade* Data = GetDefault<UDGSettings>()->FindWeaponUpgrade(Node);
+    return Data
+        && (Data->RequiredFamily == EDGWeaponFamily::Starter || Data->RequiredFamily == Family)
+        && (!Data->ProjectileOnly || Family != EDGWeaponFamily::Sniper)
+        && GetNodeRank(Node) < FMath::Max(1, Data->MaxRank)
+        && (Node != EDGWeaponNode::Precision || GetNodeRank(EDGWeaponNode::Magazine) == 0)
+        && (Node != EDGWeaponNode::Magazine || GetNodeRank(EDGWeaponNode::Precision) == 0);
+}
+
+float UDGWeapon::GetScopeFOV() const
+{
+    return FMath::Clamp(NodeValue(EDGWeaponNode::Scope), 0.f, 90.f);
+}
+
+float UDGWeapon::GetWeakPointMultiplier() const
+{
+    const FDGWeaponFamily& Data = GetDefault<UDGSettings>()->GetWeaponFamily(Family);
+    return FMath::Max(1.f, Data.WeakPointMultiplier + NodeValue(EDGWeaponNode::WeakPoint)
+        + NodeValue(EDGWeaponNode::Precision));
+}
+
+int32 UDGWeapon::GetMagazineMultiplier() const
+{
+    return FMath::Clamp(1 + FMath::RoundToInt(NodeValue(EDGWeaponNode::Magazine)), 1, DiceSides);
 }
 
 void UDGWeapon::EquipFamily(EDGWeaponFamily ChosenFamily)
 {
     Family = ChosenFamily;
-    BranchRanks[0] = BranchRanks[1] = 0;
+    NodeRanks.Reset();
     LoadMagazine();
 }
 
-bool UDGWeapon::UpgradeBranch(int32 Slot)
+bool UDGWeapon::UpgradeNode(EDGWeaponNode Node)
 {
-    const FDGWeaponFamily& Data = GetDefault<UDGSettings>()->GetWeaponFamily(Family);
-    if (Family == EDGWeaponFamily::Starter || Slot < 0 || Slot >= UE_ARRAY_COUNT(BranchRanks)
-        || GetRank() >= Data.MaxRank)
+    if (!CanUpgradeNode(Node))
     {
         return false;
     }
-    ++BranchRanks[Slot];
-    if (GetCapstone() == EDGWeaponCapstone::Precision || Data.GetBranch(Slot).MinMagazinePerRank != 0)
+    ++NodeRanks.FindOrAdd(Node);
+    if (Node == EDGWeaponNode::Precision || Node == EDGWeaponNode::Magazine)
     {
         LoadMagazine();
     }
@@ -224,8 +252,7 @@ void UDGWeapon::StartFire()
 {
     Fire();
     const ADGDefenseMode* Mode = GetWorld()->GetAuthGameMode<ADGDefenseMode>();
-    if (Mode && !Mode->IsDay() && !Mode->bDefeated && GetCapstone() != EDGWeaponCapstone::Burst
-        && GetDefault<UDGSettings>()->GetWeaponFamily(Family).Automatic)
+    if (Mode && !Mode->IsDay() && !Mode->bDefeated && GetNodeRank(EDGWeaponNode::Automatic) > 0)
     {
         GetWorld()->GetTimerManager().SetTimer(AutoFireTimer, this, &UDGWeapon::Fire, 0.02f, true);
     }
@@ -238,7 +265,7 @@ void UDGWeapon::EndFire()
 
 void UDGWeapon::Fire()
 {
-    if (GetCapstone() != EDGWeaponCapstone::Burst)
+    if (GetNodeRank(EDGWeaponNode::Burst) == 0)
     {
         FireRound();
         return;
@@ -298,16 +325,16 @@ bool UDGWeapon::FireRound(const TSharedPtr<FDGBurst>& Burst, int32 BurstIndex)
     LoadedRounds.RemoveAt(0, 1, EAllowShrinking::No);
     if (BurstIndex <= 0)
     {
-        const float Interval = FMath::Max(0.05f, Rules.ShotInterval * Weapon.IntervalScale);
+        const float CycleScale = FMath::Max(0.35f, 1.f - NodeValue(EDGWeaponNode::FireRate));
+        const float Interval = FMath::Max(0.05f, Rules.ShotInterval * Weapon.IntervalScale * CycleScale);
         NextFireAt = GetWorld()->GetTimeSeconds() + (Burst ? FMath::Max(Interval, Weapon.BurstInterval * 3.f) : Interval);
     }
     const TSharedRef<FDGShot> Shot = MakeShared<FDGShot>();
     Shot->Damage = GetRoundDamage(Face);
-    Shot->WeakPointMultiplier = FMath::Max(1.f, Weapon.WeakPointMultiplier + BranchTotal(&FDGWeaponBranch::WeakPointBonusPerRank));
+    Shot->WeakPointMultiplier = GetWeakPointMultiplier();
     Shot->SplashRadius = Face.SplashRadius;
-    const EDGWeaponCapstone Capstone = GetCapstone();
-    Shot->bRefundOnHit = Capstone == EDGWeaponCapstone::Refund;
-    Shot->bRefundOnWeakPoint = Capstone == EDGWeaponCapstone::Precision;
+    Shot->bRefundOnHit = GetNodeRank(EDGWeaponNode::Refund) > 0;
+    Shot->bRefundOnWeakPoint = GetNodeRank(EDGWeaponNode::Precision) > 0;
     Shot->RoundFace = RoundFace;
     Shot->MagazineGeneration = MagazineGeneration;
     Shot->Burst = Burst;
@@ -318,17 +345,19 @@ bool UDGWeapon::FireRound(const TSharedPtr<FDGBurst>& Burst, int32 BurstIndex)
     const FVector Origin = ShotView.Location;
     const FRotator Aim = ShotView.Rotation;
     Player->ApplyShotRecoil();
-    const int32 MinPellets = FMath::Clamp(Weapon.MinPellets + BranchTotal(&FDGWeaponBranch::MinPelletsPerRank), 1, 16);
-    const int32 MaxPellets = FMath::Clamp(Weapon.MaxPellets + BranchTotal(&FDGWeaponBranch::MaxPelletsPerRank), MinPellets, 16);
+    const int32 Extra = FMath::RoundToInt(NodeValue(EDGWeaponNode::Pellets));
+    const int32 MinPellets = FMath::Clamp(Weapon.MinPellets + Extra, 1, 16);
+    const int32 MaxPellets = FMath::Clamp(Weapon.MaxPellets + Extra, MinPellets, 16);
     const int32 PelletCount = FMath::RandRange(MinPellets, MaxPellets);
     LastPelletCount = PelletCount;
-    const float Spread = FMath::DegreesToRadians(FMath::Clamp(Weapon.SpreadDegrees + BranchTotal(&FDGWeaponBranch::SpreadPerRank), 0.f, 25.f));
+    const float BaseSpread = PelletCount > 1 ? FMath::Max(2.f, Weapon.SpreadDegrees) : 0.f;
+    const float Spread = FMath::DegreesToRadians(FMath::Clamp(BaseSpread - NodeValue(EDGWeaponNode::Spread), 0.f, 25.f));
     FCollisionQueryParams Query(SCENE_QUERY_STAT(DGShot), false, Player);
     FActorSpawnParameters ProjectileSpawn;
     ProjectileSpawn.Owner = Player;
     ProjectileSpawn.Instigator = Player;
     ProjectileSpawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    const float Range = Rules.Range * FMath::Max(0.1f, Weapon.RangeScale + BranchTotal(&FDGWeaponBranch::RangeScalePerRank));
+    const float Range = Rules.Range * Weapon.RangeScale * FMath::Max(0.1f, 1.f + NodeValue(EDGWeaponNode::Range));
     const float Speed = GetProjectileSpeed();
     const float GravityScale = GetProjectileGravityScale();
     if (Shot->bRefundOnHit && LoadedRounds.IsEmpty())
@@ -342,12 +371,19 @@ bool UDGWeapon::FireRound(const TSharedPtr<FDGBurst>& Burst, int32 BurstIndex)
         {
             const FVector End = Origin + Direction * Range;
             FHitResult Hit;
-            const bool bHit = GetWorld()->LineTraceSingleByChannel(Hit, Origin, End, ECC_Visibility, Query);
+            FVector WaterImpact;
+            const bool bWater = ADGImpactEffect::FindWaterImpact(Origin, End, WaterImpact);
+            const FVector TraceEnd = bWater ? WaterImpact : End;
+            const bool bHit = GetWorld()->LineTraceSingleByChannel(Hit, Origin, TraceEnd, ECC_Visibility, Query);
             DrawDebugLine(GetWorld(), Origin - FVector::UpVector * 18.f + Aim.RotateVector(FVector(0, 18, 0)),
-                bHit ? Hit.ImpactPoint : End, FColor(255, 194, 93), false, 0.09f, 0, 2.f);
+                bHit ? Hit.ImpactPoint : TraceEnd, FColor(255, 194, 93), false, 0.09f, 0, 2.f);
             if (bHit)
             {
                 ResolveImpact(Hit, *Shot);
+            }
+            else if (bWater)
+            {
+                ADGImpactEffect::Spawn(*GetWorld(), WaterImpact, true);
             }
         }
         else if (ADGProjectile* Projectile = GetWorld()->SpawnActor<ADGProjectile>(Origin, Direction.Rotation(), ProjectileSpawn))
@@ -367,6 +403,10 @@ void UDGWeapon::ResolveImpact(const FHitResult& Hit, FDGShot& Shot)
         return;
     }
     const bool bWeakPoint = Monster->IsWeakPoint(Hit.GetComponent());
+    if (Monster->IsCharging() && !bWeakPoint)
+    {
+        return;
+    }
     if (bWeakPoint)
     {
         WeakPointFeedbackUntil = GetWorld()->GetTimeSeconds() + 0.3;
@@ -396,7 +436,7 @@ void UDGWeapon::ResolveImpact(const FHitResult& Hit, FDGShot& Shot)
         Shot.bRefundOnWeakPoint = false;
     }
     float Damage = Shot.Damage * (bWeakPoint ? Shot.WeakPointMultiplier : 1.f);
-    if (Shot.Burst && Shot.BurstIndex >= 0)
+    if (Shot.Burst && Shot.BurstIndex >= 0 && (Shot.Burst->HitMask & (1 << Shot.BurstIndex)) == 0)
     {
         FDGBurst& Burst = *Shot.Burst;
         const uint8 Before = Burst.HitMask;
@@ -416,7 +456,7 @@ void UDGWeapon::ResolveImpact(const FHitResult& Hit, FDGShot& Shot)
                 Player->GetController(), Player, nullptr);
         }
     }
-    UGameplayStatics::ApplyDamage(Monster, Damage, Player->GetController(), Player, nullptr);
+    UGameplayStatics::ApplyPointDamage(Monster, Damage, -Hit.ImpactNormal, Hit, Player->GetController(), Player, nullptr);
 }
 
 void UDGWeapon::RestoreRound(const FDGShot& Shot)
@@ -436,7 +476,7 @@ void UDGWeapon::Reload()
         return;
     }
     StopBurst();
-    const float ReloadScale = FMath::Max(0.25f, 1.f + BranchTotal(&FDGWeaponBranch::ReloadScalePerRank));
+    const float ReloadScale = FMath::Max(0.25f, 1.f - NodeValue(EDGWeaponNode::Reload));
     GetWorld()->GetTimerManager().SetTimer(ReloadTimer, this, &UDGWeapon::LoadMagazine,
         FMath::Max(0.05f, Rules.ReloadTime * ReloadScale), false);
 }

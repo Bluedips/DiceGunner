@@ -31,18 +31,9 @@ namespace
         return Target;
     }
 
-    void CompleteBranch(UDGWeapon& Weapon, EDGWeaponFamily Family, int32 Branch)
-    {
-        Weapon.EquipFamily(Family);
-        const int32 Max = GetDefault<UDGSettings>()->GetWeaponFamily(Family).MaxRank;
-        for (int32 Rank = 1; Rank < Max; ++Rank)
-        {
-            Weapon.UpgradeBranch(Branch);
-        }
-    }
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDGWeaponBranchTest, "DiceGunner.ZZZBranches.MixedAndCapstones",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDGWeaponBranchTest, "DiceGunner.ZZZNodes.IndependentUpgrades",
     EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
 
 bool FDGWeaponBranchTest::RunTest(const FString& Parameters)
@@ -65,22 +56,18 @@ bool FDGWeaponBranchTest::RunTest(const FString& Parameters)
 
     UDGWeapon& Weapon = *Player->Weapon;
     Weapon.EquipFamily(EDGWeaponFamily::Sniper);
-    TestTrue(TEXT("First branch can be purchased"), Weapon.UpgradeBranch(0));
-    TestTrue(TEXT("Second branch can be mixed in"), Weapon.UpgradeBranch(1));
-    TestEqual(TEXT("Both branch points are retained"), Weapon.GetBranchRank(0) + Weapon.GetBranchRank(1), 2);
-    TestTrue(TEXT("Mixed build has no exclusive capstone"), Weapon.GetCapstone() == EDGWeaponCapstone::None);
-
-    CompleteBranch(Weapon, EDGWeaponFamily::Sniper, 1);
-    TestTrue(TEXT("Steady sniper has at least five rounds"), Weapon.GetMagazineCapacity() >= 5);
-    const float SteadyDamage = Weapon.GetRoundDamage(FDGDiceFace{});
-    CompleteBranch(Weapon, EDGWeaponFamily::Sniper, 0);
-    TestTrue(TEXT("Steady sniper trades damage for magazine reliability"), SteadyDamage < Weapon.GetRoundDamage(FDGDiceFace{}));
-    TestTrue(TEXT("Dedicated sniper unlocks precision"), Weapon.GetCapstone() == EDGWeaponCapstone::Precision);
+    TestTrue(TEXT("Damage node can be purchased"), Weapon.UpgradeNode(EDGWeaponNode::Damage));
+    TestTrue(TEXT("Damage node can be purchased again"), Weapon.UpgradeNode(EDGWeaponNode::Damage));
+    TestTrue(TEXT("Scope can be mixed in"), Weapon.UpgradeNode(EDGWeaponNode::Scope));
+    TestFalse(TEXT("Scope can only be purchased once"), Weapon.UpgradeNode(EDGWeaponNode::Scope));
+    TestTrue(TEXT("Automatic fire independently unlocks"), Weapon.UpgradeNode(EDGWeaponNode::Automatic));
+    TestEqual(TEXT("Damage ranks remain separate"), Weapon.GetNodeRank(EDGWeaponNode::Damage), 2);
+    TestTrue(TEXT("Precision node is independent of scope and damage"), Weapon.UpgradeNode(EDGWeaponNode::Precision));
     if (!TestEqual(TEXT("Precision has exactly one round"), Weapon.GetLoadedRounds().Num(), 1))
     {
         return false;
     }
-    TestFalse(TEXT("Points cannot exceed the weapon rank limit"), Weapon.UpgradeBranch(1));
+    TestFalse(TEXT("Magazine multiplier conflicts with the single chamber"), Weapon.UpgradeNode(EDGWeaponNode::Magazine));
 
     ADGSeaMonster* PrecisionTarget = SpawnTestTarget(*Player, 5000.f, 1.35f);
     if (!TestNotNull(TEXT("Precision target"), PrecisionTarget))
@@ -113,8 +100,10 @@ bool FDGWeaponBranchTest::RunTest(const FString& Parameters)
         if (ADGDefender* Current = Defender.Get())
         {
             UDGWeapon& Gun = *Current->Weapon;
-            CompleteBranch(Gun, EDGWeaponFamily::AR, 0);
-            TestTrue(TEXT("Dedicated AR unlocks burst"), Gun.GetCapstone() == EDGWeaponCapstone::Burst);
+            Gun.EquipFamily(EDGWeaponFamily::AR);
+            Gun.UpgradeNode(EDGWeaponNode::Magazine);
+            Gun.UpgradeNode(EDGWeaponNode::Magazine);
+            TestTrue(TEXT("AR unlocks burst independently of magazine size"), Gun.UpgradeNode(EDGWeaponNode::Burst));
             *BurstTarget = SpawnTestTarget(*Current, TargetHealth, 5.f);
             const int32 Before = Gun.GetLoadedRounds().Num();
             if (!TestTrue(TEXT("Burst starts with at least three rounds"), Before >= 3))
@@ -145,8 +134,8 @@ bool FDGWeaponBranchTest::RunTest(const FString& Parameters)
                     *BurstDamage, TargetHealth - Remaining), FMath::IsNearlyEqual(TargetHealth - Remaining, *BurstDamage, 0.05f));
             }
             UDGWeapon& Gun = *Current->Weapon;
-            CompleteBranch(Gun, EDGWeaponFamily::AR, 1);
-            TestTrue(TEXT("Dedicated AR unlocks refund"), Gun.GetCapstone() == EDGWeaponCapstone::Refund);
+            Gun.EquipFamily(EDGWeaponFamily::AR);
+            TestTrue(TEXT("AR independently unlocks refund"), Gun.UpgradeNode(EDGWeaponNode::Refund));
             SpawnTestTarget(*Current, 1.f, 5.f);
             *RefundCapacity = Gun.GetLoadedRounds().Num();
             Gun.Fire();

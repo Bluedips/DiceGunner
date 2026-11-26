@@ -7,6 +7,7 @@
 #include "Components/SkyLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "DGCombat.h"
+#include "DGStory.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "Engine/PointLight.h"
@@ -21,11 +22,17 @@
 #include "UObject/ConstructorHelpers.h"
 #include "TimerManager.h"
 
+namespace
+{
+    constexpr float BeaconHeight = DGDeck::Height + 325.f;
+}
+
 ADGDefenseMode::ADGDefenseMode()
 {
     PrimaryActorTick.bCanEverTick = true;
     DefaultPawnClass = ADGDefender::StaticClass();
     HUDClass = ADGDefenseHUD::StaticClass();
+    Story = CreateDefaultSubobject<UDGStory>(TEXT("Story"));
 
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Cube(TEXT("/Engine/BasicShapes/Cube.Cube"));
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Cylinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
@@ -39,17 +46,20 @@ ADGDefenseMode::ADGDefenseMode()
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Lighthouse(TEXT("/Game/DiceGunner/Materials/M_Lighthouse.M_Lighthouse"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Metal(TEXT("/Game/DiceGunner/Materials/M_WeatheredMetal.M_WeatheredMetal"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Beacon(TEXT("/Game/DiceGunner/Materials/M_BeaconGlass.M_BeaconGlass"));
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> NightSky(
+        TEXT("/Game/DiceGunner/Materials/M_StarryNightSky.M_StarryNightSky"));
     OceanMaterial = Ocean.Object;
     AttackWaterMaterial = AttackWater.Object;
     LighthouseMaterial = Lighthouse.Object;
     MetalMaterial = Metal.Object;
     BeaconMaterial = Beacon.Object;
+    NightSkyMaterial = NightSky.Object;
 }
 
 AActor* ADGDefenseMode::ChoosePlayerStart_Implementation(AController* Player)
 {
-    if (APlayerStart* Start = GetWorld()->SpawnActor<APlayerStart>(
-        FVector(DGDeck::WalkRadius, 0, DGDeck::Height + 100), FRotator(-14, 0, 0)))
+    const FVector Location = bDay ? DGInterior::Spawn : FVector(DGDeck::WalkRadius, 0, DGDeck::Height + 100);
+    if (APlayerStart* Start = GetWorld()->SpawnActor<APlayerStart>(Location, FRotator::ZeroRotator))
     {
         return Start;
     }
@@ -60,11 +70,11 @@ void ADGDefenseMode::StartPlay()
 {
     BuildArena();
     BuildInterior();
-    UpdateExteriorLighting();
     const UDGSettings& Rules = *GetDefault<UDGSettings>();
     LighthouseHP = FMath::Max(1.f, Rules.LighthouseHP);
     PhaseTime = FMath::Max(0.05f, Rules.BreakTime);
     Super::StartPlay();
+    StartDay();
 }
 
 void ADGDefenseMode::Tick(float DeltaSeconds)
@@ -104,7 +114,6 @@ void ADGDefenseMode::Tick(float DeltaSeconds)
         }
     }
 }
-
 void ADGDefenseMode::StartWave()
 {
     const UDGSettings& Rules = *GetDefault<UDGSettings>();
@@ -112,16 +121,24 @@ void ADGDefenseMode::StartWave()
     bBreak = false;
     bBossWave = Wave % FMath::Max(1, Rules.BossEvery) == 0;
     bBossPending = bBossWave;
-    PendingEnemies = FMath::Max(1, Rules.FirstWaveEnemies + (Wave - 1) * Rules.EnemiesPerWave)
-        + (bBossWave ? 1 : 0);
+    PendingEnemies = bBossWave ? 1 : FMath::Max(1, Rules.FirstWaveEnemies + (Wave - 1) * Rules.EnemiesPerWave);
     SpawnTime = 0.f;
 }
 
 void ADGDefenseMode::SpawnMonster()
 {
+    if (SpawnMonster(bBossPending))
+    {
+        --PendingEnemies;
+        bBossPending = false;
+    }
+    SpawnTime = FMath::Max(0.05f, GetDefault<UDGSettings>()->SpawnInterval);
+}
+
+bool ADGDefenseMode::SpawnMonster(bool bBoss)
+{
     const UDGSettings& Rules = *GetDefault<UDGSettings>();
     const float Angle = FMath::FRandRange(-PI, PI);
-    const bool bBoss = bBossPending;
     const FDGEnemyStats& Stats = bBoss ? Rules.Boss : Rules.Monster;
     const float SpawnRadius = FMath::Max(Rules.GetEnemyAttackRadius() + 500.f, Rules.EnemySpawnRadius);
     const FVector Spawn = FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0) * SpawnRadius
@@ -130,21 +147,51 @@ void ADGDefenseMode::SpawnMonster()
     {
         Monster->Initialize(Stats, bBoss, FVector::ZeroVector);
         Enemies.Add(Monster);
-        --PendingEnemies;
-        bBossPending = false;
+        return true;
     }
-    SpawnTime = FMath::Max(0.05f, Rules.SpawnInterval);
+    return false;
+}
+
+void ADGDefenseMode::SummonBossMinions()
+{
+    if (IsDay() || bDefeated || !bBossWave)
+    {
+        return;
+    }
+    const UDGSettings& Rules = *GetDefault<UDGSettings>();
+    int32 MinionsAlive = 0;
+    for (const ADGSeaMonster* Enemy : Enemies)
+    {
+        MinionsAlive += IsValid(Enemy) && !Enemy->IsBoss();
+    }
+    const int32 Count = FMath::Min(Rules.BossHowlSummons, Rules.BossSummonLimit - MinionsAlive);
+    for (int32 Index = 0; Index < Count; ++Index)
+    {
+        SpawnMonster(false);
+    }
 }
 
 void ADGDefenseMode::MonsterDefeated(ADGSeaMonster* Monster, int32 XP, int32 Reward, AController* Killer)
 {
-    if (Enemies.Remove(Monster) > 0 && Killer)
+    if (Enemies.Remove(Monster) == 0)
     {
-        if (ADGDefender* Player = Cast<ADGDefender>(Killer->GetPawn()))
+        return;
+    }
+    if (Monster->IsBoss())
+    {
+        for (ADGSeaMonster* Enemy : Enemies)
         {
-            Salvage += FMath::Max(0, Reward);
-            Player->Progression->GainXP(XP);
+            if (IsValid(Enemy))
+            {
+                Enemy->Destroy();
+            }
         }
+        Enemies.Reset();
+    }
+    if (ADGDefender* Player = Killer ? Cast<ADGDefender>(Killer->GetPawn()) : nullptr)
+    {
+        Salvage += FMath::Max(0, Reward);
+        Player->Progression->GainXP(XP);
     }
 }
 
@@ -200,6 +247,21 @@ void ADGDefenseMode::BuildArena()
     };
 
     World->SpawnActor<ASkyAtmosphere>();
+    if (NightSkyMaterial && ArenaSphere)
+    {
+        NightSkyDome = World->SpawnActor<AStaticMeshActor>();
+        if (NightSkyDome)
+        {
+            UStaticMeshComponent* Dome = NightSkyDome->GetStaticMeshComponent();
+            Dome->SetMobility(EComponentMobility::Movable);
+            Dome->SetStaticMesh(ArenaSphere);
+            Dome->SetWorldScale3D(FVector(1700.0));
+            Dome->SetMaterial(0, NightSkyMaterial);
+            Dome->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            Dome->SetCastShadow(false);
+            Dome->SetVisibleInRayTracing(false);
+        }
+    }
     ExteriorSun = World->SpawnActor<ADirectionalLight>(FVector(0, 0, 2600), FRotator(-39, -42, 0));
     if (ExteriorSun)
     {
@@ -212,11 +274,11 @@ void ADGDefenseMode::BuildArena()
         ExteriorSky->GetLightComponent()->SetMobility(EComponentMobility::Movable);
         ExteriorSky->GetLightComponent()->SetRealTimeCaptureEnabled(true);
     }
-    if (AExponentialHeightFog* Atmosphere = World->SpawnActor<AExponentialHeightFog>())
+    ExteriorFog = World->SpawnActor<AExponentialHeightFog>();
+    if (ExteriorFog)
     {
-        UExponentialHeightFogComponent* Fog = Atmosphere->GetComponent();
+        UExponentialHeightFogComponent* Fog = ExteriorFog->GetComponent();
         Fog->SetFogDensity(0.028f);
-        Fog->SetFogInscatteringColor(FLinearColor(0.30f, 0.47f, 0.59f));
         Fog->SetStartDistance(4200.f);
         Fog->SetFogMaxOpacity(0.86f);
     }
@@ -225,10 +287,11 @@ void ADGDefenseMode::BuildArena()
     const FLinearColor Stone(0.11f, 0.135f, 0.14f);
     const FLinearColor Ivory(0.67f, 0.59f, 0.45f);
     const FLinearColor Red(0.31f, 0.056f, 0.042f);
-    if (UMaterialInstanceDynamic* Ocean = Place(Cube, FVector(0, 0, DGDeck::SeaHeight - 12),
-        FVector(180000, 180000, 24), 0, Sea, false, false, OceanMaterial))
+    OceanSurface = Place(Cube, FVector(0, 0, DGDeck::SeaHeight - 12),
+        FVector(2.f * DGDeck::SeaHalfExtent, 2.f * DGDeck::SeaHalfExtent, 24), 0, Sea, false, false, OceanMaterial);
+    if (OceanSurface)
     {
-        Ocean->SetScalarParameterValue(TEXT("ZoneRadius"), 0.f);
+        OceanSurface->SetScalarParameterValue(TEXT("ZoneRadius"), 0.f);
     }
     const float AttackRadius = GetDefault<UDGSettings>()->GetEnemyAttackRadius();
     const float Diameter = 2.f * AttackRadius;
@@ -257,7 +320,7 @@ void ADGDefenseMode::BuildArena()
     }
     Place(Cylinder, FVector(0, 0, DGDeck::Height + 100), FVector(625, 625, 240), 0, Red, true, true, LighthouseMaterial);
     Place(Cylinder, FVector(0, 0, DGDeck::Height + 247), FVector(730, 730, 56), 0, Stone, false, true, MetalMaterial);
-    const float LanternHeight = DGDeck::Height + 325.f;
+    const float LanternHeight = BeaconHeight;
     Place(Cylinder, FVector(0, 0, LanternHeight), FVector(440, 440, 102), 0,
         FLinearColor(1.f, 0.40f, 0.065f), false, true, BeaconMaterial);
     Place(Cylinder, FVector(0, 0, DGDeck::Height + 382), FVector(520, 520, 24), 0, Stone, false, true, MetalMaterial);
@@ -268,14 +331,19 @@ void ADGDefenseMode::BuildArena()
         Place(Cube, Radial * 221.f + FVector(0, 0, LanternHeight), FVector(15, 17, 114),
             Yaw, Stone, false, false, MetalMaterial);
     }
-    if (APointLight* Lantern = World->SpawnActor<APointLight>(FVector(0, 0, LanternHeight + 45.f), FRotator::ZeroRotator))
+    BeaconLamp = World->SpawnActor<APointLight>(FVector(0, 0, LanternHeight + 45.f), FRotator::ZeroRotator);
+    ShoreLight = World->SpawnActor<APointLight>(FVector(0, 0, DGDeck::SeaHeight + 500.f), FRotator::ZeroRotator);
+    for (APointLight* Lamp : {BeaconLamp.Get(), ShoreLight.Get()})
     {
-        UPointLightComponent* Light = Lantern->PointLightComponent;
-        Light->SetMobility(EComponentMobility::Movable);
-        Light->SetLightColor(FLinearColor(1.f, 0.52f, 0.18f));
-        Light->SetIntensity(2700.f);
-        Light->SetAttenuationRadius(940.f);
-        Light->SetCastShadows(false);
+        if (Lamp)
+        {
+            UPointLightComponent* Light = Lamp->PointLightComponent;
+            Light->SetMobility(EComponentMobility::Movable);
+            Light->SetLightColor(FLinearColor(1.f, 0.62f, 0.29f));
+            Light->SetAttenuationRadius(Lamp == BeaconLamp.Get() ? 2550.f : 1930.f);
+            Light->SetVolumetricScatteringIntensity(Lamp == BeaconLamp.Get() ? 0.5f : 0.15f);
+            Light->SetCastShadows(false);
+        }
     }
 
     constexpr int32 Segments = 32;

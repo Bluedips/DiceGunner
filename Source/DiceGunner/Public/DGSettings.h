@@ -8,25 +8,26 @@ UENUM()
 enum class EDGWeaponFamily : uint8 { Starter, Sniper, Shotgun, AR };
 
 UENUM()
-enum class EDGWeaponCapstone : uint8 { None, Precision, Burst, Refund };
+enum class EDGWeaponNode : uint8
+{
+    Damage, Pellets, Scope, Automatic, Magazine, Reload, Velocity, WeakPoint, Spread, Gravity, Range, FireRate,
+    Precision, Burst, Refund
+};
 
 USTRUCT()
-struct FDGWeaponBranch
+struct FDGWeaponUpgrade
 {
     GENERATED_BODY()
 
+    UPROPERTY(EditAnywhere) EDGWeaponNode Node = EDGWeaponNode::Damage;
     UPROPERTY(EditAnywhere) FString Name;
     UPROPERTY(EditAnywhere) FString Description;
-    UPROPERTY(EditAnywhere) FString Mastery;
-    UPROPERTY(EditAnywhere) EDGWeaponCapstone Capstone = EDGWeaponCapstone::None;
-    UPROPERTY(EditAnywhere) float DamageScalePerRank = 0.f;
-    UPROPERTY(EditAnywhere) float WeakPointBonusPerRank = 0.f;
-    UPROPERTY(EditAnywhere) float RangeScalePerRank = 0.f;
-    UPROPERTY(EditAnywhere) float SpreadPerRank = 0.f;
-    UPROPERTY(EditAnywhere) float ReloadScalePerRank = 0.f;
-    UPROPERTY(EditAnywhere) int32 MinMagazinePerRank = 0;
-    UPROPERTY(EditAnywhere) int32 MinPelletsPerRank = 0;
-    UPROPERTY(EditAnywhere) int32 MaxPelletsPerRank = 0;
+    UPROPERTY(EditAnywhere) EDGWeaponFamily RequiredFamily = EDGWeaponFamily::Starter;
+    UPROPERTY(EditAnywhere) bool ProjectileOnly = false;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="1", ClampMax="20")) int32 MaxRank = 1;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0")) int32 Cost = 24;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0")) int32 CostPerRank = 0;
+    UPROPERTY(EditAnywhere) float Value = 0.f;
 };
 
 USTRUCT()
@@ -35,30 +36,18 @@ struct FDGWeaponFamily
     GENERATED_BODY()
 
     UPROPERTY(EditAnywhere) FString Name;
-    UPROPERTY(EditAnywhere, meta=(ClampMin="0")) int32 UnlockCost = 30;
-    UPROPERTY(EditAnywhere, meta=(ClampMin="0")) int32 UpgradeCost = 25;
-    UPROPERTY(EditAnywhere, meta=(ClampMin="1")) int32 MaxRank = 5;
     UPROPERTY(EditAnywhere, meta=(ClampMin="0.1")) float DamageScale = 1.f;
-    UPROPERTY(EditAnywhere, meta=(ClampMin="0")) float DamagePerRank = 0.2f;
     UPROPERTY(EditAnywhere, meta=(ClampMin="0.1")) float IntervalScale = 1.f;
     UPROPERTY(EditAnywhere, meta=(ClampMin="0.1")) float RangeScale = 1.f;
     UPROPERTY(EditAnywhere, meta=(ClampMin="1", ClampMax="16")) int32 MinPellets = 1;
     UPROPERTY(EditAnywhere, meta=(ClampMin="1", ClampMax="16")) int32 MaxPellets = 1;
-    UPROPERTY(EditAnywhere, meta=(ClampMin="1", ClampMax="6")) int32 MagazineMultiplier = 1;
     UPROPERTY(EditAnywhere, meta=(ClampMin="0", ClampMax="25")) float SpreadDegrees = 0.f;
     UPROPERTY(EditAnywhere, meta=(ClampMin="1")) float WeakPointMultiplier = 1.5f;
     UPROPERTY(EditAnywhere, meta=(ClampMin="0")) float RecoilScale = 1.f;
-    UPROPERTY(EditAnywhere, meta=(ClampMin="0", ClampMax="90")) float AimFOV = 0.f;
-    UPROPERTY(EditAnywhere) bool Automatic = false;
     UPROPERTY(EditAnywhere, meta=(ClampMin="100", Units="cm/s")) float ProjectileSpeed = 12000.f;
-    UPROPERTY(EditAnywhere, meta=(ClampMin="0")) float ProjectileSpeedPerRank = 0.f;
     UPROPERTY(EditAnywhere, meta=(ClampMin="0")) float ProjectileGravityScale = 0.18f;
-    UPROPERTY(EditAnywhere) float ProjectileGravityPerRank = 0.f;
-    UPROPERTY(EditAnywhere) FDGWeaponBranch FirstBranch;
-    UPROPERTY(EditAnywhere) FDGWeaponBranch SecondBranch;
     UPROPERTY(EditAnywhere, meta=(ClampMin="1")) float BurstFinisherMultiplier = 2.5f;
     UPROPERTY(EditAnywhere, meta=(ClampMin="0.03")) float BurstInterval = 0.075f;
-    const FDGWeaponBranch& GetBranch(int32 Slot) const { return Slot == 0 ? FirstBranch : SecondBranch; }
 };
 
 USTRUCT(BlueprintType)
@@ -106,17 +95,20 @@ public:
     virtual FName GetCategoryName() const override { return TEXT("Game"); }
     float GetEnemyAttackRadius() const { return FMath::Max(1500.f, EnemyAttackRadius); }
     const FDGWeaponFamily& GetWeaponFamily(EDGWeaponFamily Family) const;
+    const FDGWeaponUpgrade* FindWeaponUpgrade(EDGWeaponNode Node) const;
 
     UPROPERTY(Config, EditAnywhere, Category="Weapon", meta=(ClampMin="1")) float ShotDamage = 18.f;
     UPROPERTY(Config, EditAnywhere, Category="Weapon", meta=(ClampMin="0.05")) float ShotInterval = 0.24f;
     UPROPERTY(Config, EditAnywhere, Category="Weapon", meta=(ClampMin="0.05")) float ReloadTime = 1.15f;
     UPROPERTY(Config, EditAnywhere, Category="Weapon", meta=(ClampMin="100")) float Range = 12000.f;
     UPROPERTY(Config, EditAnywhere, Category="Weapon", meta=(ClampMin="0", ClampMax="8")) float RecoilPitch = 2.5f;
+    UPROPERTY(Config, EditAnywhere, Category="Weapon", meta=(ClampMin="0", ClampMax="0.5")) float RecoilDriftFraction = 0.13f;
     UPROPERTY(Config, EditAnywhere, Category="Weapon", meta=(ClampMin="0.1")) float RecoilRecoverySpeed = 14.f;
     UPROPERTY(Config, EditAnywhere, Category="Weapon") FDGWeaponFamily Starter;
     UPROPERTY(Config, EditAnywhere, Category="Weapon") FDGWeaponFamily Sniper;
     UPROPERTY(Config, EditAnywhere, Category="Weapon") FDGWeaponFamily Shotgun;
     UPROPERTY(Config, EditAnywhere, Category="Weapon") FDGWeaponFamily AR;
+    UPROPERTY(Config, EditAnywhere, Category="Weapon") TArray<FDGWeaponUpgrade> WeaponUpgrades;
     UPROPERTY(Config, EditAnywhere, Category="Day", meta=(ClampMin="0")) int32 RepairCost = 12;
     UPROPERTY(Config, EditAnywhere, Category="Day", meta=(ClampMin="1")) float RepairHealth = 45.f;
     UPROPERTY(Config, EditAnywhere, Category="Day", meta=(ClampMin="100")) float InteractionRange = 210.f;
@@ -126,6 +118,21 @@ public:
     UPROPERTY(Config, EditAnywhere, Category="Progression", meta=(ClampMin="0")) int32 XPPerLevel = 12;
     UPROPERTY(Config, EditAnywhere, Category="Waves") FDGEnemyStats Monster;
     UPROPERTY(Config, EditAnywhere, Category="Waves") FDGEnemyStats Boss;
+    UPROPERTY(Config, EditAnywhere, Category="Boss", meta=(ClampMin="0.1")) float BossChargeTime = 8.f;
+    UPROPERTY(Config, EditAnywhere, Category="Boss", meta=(ClampMin="0.01", ClampMax="0.99")) float BossChargeThreshold = 0.6f;
+    UPROPERTY(Config, EditAnywhere, Category="Boss", meta=(ClampMin="0.01", ClampMax="1")) float BossInterruptDamageFraction = 0.25f;
+    UPROPERTY(Config, EditAnywhere, Category="Boss", meta=(ClampMin="0.1")) float BossGroggyTime = 5.f;
+    UPROPERTY(Config, EditAnywhere, Category="Boss", meta=(ClampMin="1")) float BossCoreHealth = 24.f;
+    UPROPERTY(Config, EditAnywhere, Category="Boss", meta=(ClampMin="0.1")) float BossBeamDuration = 3.f;
+    UPROPERTY(Config, EditAnywhere, Category="Boss", meta=(ClampMin="0")) float BossBeamDamage = 75.f;
+    UPROPERTY(Config, EditAnywhere, Category="Boss", meta=(ClampMin="1")) float BossHowlInterval = 18.f;
+    UPROPERTY(Config, EditAnywhere, Category="Boss", meta=(ClampMin="0.1")) float BossHowlDuration = 1.25f;
+    UPROPERTY(Config, EditAnywhere, Category="Boss", meta=(ClampMin="1")) int32 BossHowlSummons = 3;
+    UPROPERTY(Config, EditAnywhere, Category="Boss", meta=(ClampMin="1")) int32 BossSummonLimit = 6;
+    UPROPERTY(Config, EditAnywhere, Category="Boss", meta=(ClampMin="1")) float BossRetreatTime = 3.5f;
+    UPROPERTY(Config, EditAnywhere, Category="Boss", meta=(ClampMin="1")) float BossRetreatDistance = 2400.f;
+    UPROPERTY(Config, EditAnywhere, Category="Boss", meta=(ClampMin="1")) float BossDiveInterval = 12.f;
+    UPROPERTY(Config, EditAnywhere, Category="Boss", meta=(ClampMin="1")) float BossDiveDuration = 3.f;
     UPROPERTY(Config, EditAnywhere, Category="Waves", meta=(ClampMin="1")) int32 BossEvery = 3;
     UPROPERTY(Config, EditAnywhere, Category="Waves", meta=(ClampMin="1")) int32 FirstWaveEnemies = 5;
     UPROPERTY(Config, EditAnywhere, Category="Waves", meta=(ClampMin="0")) int32 EnemiesPerWave = 2;

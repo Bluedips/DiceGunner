@@ -3,6 +3,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "DGCombat.h"
 #include "DGDefense.h"
+#include "DGImpactEffect.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "Materials/MaterialInterface.h"
@@ -59,9 +60,17 @@ void ADGProjectile::Tick(float DeltaSeconds)
     FHitResult Hit;
     FCollisionQueryParams Query(SCENE_QUERY_STAT(DGProjectile), false, GetOwner());
     Query.AddIgnoredActor(this);
-    if (GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Query))
+    FVector WaterImpact;
+    const bool bWater = ADGImpactEffect::FindWaterImpact(Start, End, WaterImpact);
+    if (GetWorld()->LineTraceSingleByChannel(Hit, Start, bWater ? WaterImpact : End, ECC_Visibility, Query))
     {
         Weapon->ResolveImpact(Hit, *Shot);
+        Destroy();
+        return;
+    }
+    if (bWater)
+    {
+        ADGImpactEffect::Spawn(*GetWorld(), WaterImpact, true);
         Destroy();
         return;
     }

@@ -41,6 +41,7 @@ bool FDGWeaponFamiliesTest::RunTest(const FString& Parameters)
     {
         Weapon->EquipFamily(EDGWeaponFamily::Sniper);
     }
+    Weapon->UpgradeNode(EDGWeaponNode::Scope);
     FMinimalViewInfo Unscoped;
     Player->CalcCamera(0.f, Unscoped);
     const TWeakObjectPtr<ADGDefender> Defender(Player);
@@ -102,9 +103,7 @@ bool FDGWeaponFamiliesTest::RunTest(const FString& Parameters)
             CurrentGun->Fire();
             const float Remaining = Target->TakeDamage(Stats.Health, FDamageEvent(), Controller, Current);
             TestTrue(TEXT("Scoped sniper shot applies its weak-point multiplier"),
-                FMath::IsNearlyEqual(Stats.Health - Remaining, Damage * (CurrentRules.Sniper.WeakPointMultiplier
-                    + CurrentGun->GetBranchRank(0) * CurrentRules.Sniper.FirstBranch.WeakPointBonusPerRank
-                    + CurrentGun->GetBranchRank(1) * CurrentRules.Sniper.SecondBranch.WeakPointBonusPerRank), 0.05f));
+                FMath::IsNearlyEqual(Stats.Health - Remaining, Damage * CurrentGun->GetWeakPointMultiplier(), 0.05f));
             TestTrue(TEXT("Weak-point feedback is active"), CurrentGun->HasRecentWeakPointHit());
             FMinimalViewInfo AfterShot;
             Current->CalcCamera(0.f, AfterShot);
@@ -118,6 +117,7 @@ bool FDGWeaponFamiliesTest::RunTest(const FString& Parameters)
         Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE,
             EKeys::RightMouseButton, IE_Released, FPlatformTime::Cycles64()));
         CurrentGun->EquipFamily(EDGWeaponFamily::Shotgun);
+        TestTrue(TEXT("Shotgun independently upgrades projectile count"), CurrentGun->UpgradeNode(EDGWeaponNode::Pellets));
         CurrentGun->Reload();
     }, 0.45f));
 
@@ -130,9 +130,13 @@ bool FDGWeaponFamiliesTest::RunTest(const FString& Parameters)
             const int32 Before = CurrentGun->GetLoadedRounds().Num();
             CurrentGun->Fire();
             TestEqual(TEXT("Shotgun consumes exactly one die"), CurrentGun->GetLoadedRounds().Num(), Before - 1);
-            TestTrue(TEXT("Shotgun shoots between one and six pellets"),
-                CurrentGun->GetLastPelletCount() >= 1 && CurrentGun->GetLastPelletCount() <= 6);
+            TestTrue(TEXT("One extra projectile raises the shotgun roll to two through seven"),
+                CurrentGun->GetLastPelletCount() >= 2 && CurrentGun->GetLastPelletCount() <= 7);
             CurrentGun->EquipFamily(EDGWeaponFamily::AR);
+            for (int32 Index = 0; Index < 5; ++Index)
+            {
+                CurrentGun->UpgradeNode(EDGWeaponNode::Magazine);
+            }
             CurrentGun->Reload();
         }
     }, ReloadWait));
@@ -148,12 +152,10 @@ bool FDGWeaponFamiliesTest::RunTest(const FString& Parameters)
             TestEqual(TEXT("AR rolls a die for every round"), CurrentGun->GetLoadedRounds().Num(), Capacity);
 
             const float OriginalSpeed = CurrentGun->GetProjectileSpeed();
-            const float NextSpeed = CurrentGun->GetProjectileSpeed(1);
             const float OriginalGravity = CurrentGun->GetProjectileGravityScale();
-            CurrentGun->UpgradeBranch(0);
+            CurrentGun->UpgradeNode(EDGWeaponNode::Velocity);
             TestTrue(TEXT("AR upgrade increases projectile speed"), CurrentGun->GetProjectileSpeed() > OriginalSpeed);
-            TestEqual(TEXT("Workshop speed preview matches upgraded speed"), CurrentGun->GetProjectileSpeed(), NextSpeed);
-            TestTrue(TEXT("AR upgrade reduces projectile drop"), CurrentGun->GetProjectileGravityScale() < OriginalGravity);
+            TestEqual(TEXT("Velocity node leaves gravity scale independent"), CurrentGun->GetProjectileGravityScale(), OriginalGravity);
 
             AController* Controller = Current->GetController();
             Controller->SetControlRotation(FRotator::ZeroRotator);

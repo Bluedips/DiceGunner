@@ -20,6 +20,8 @@ ADGDefender::ADGDefender()
     Camera->SetupAttachment(GetRootComponent());
     Camera->SetRelativeLocation(FVector(0, 0, 65));
     Camera->bUsePawnControlRotation = true;
+    Camera->PostProcessSettings.bOverride_AutoExposureBias = true;
+    Camera->PostProcessSettings.AutoExposureBias = -1.5f;
     GunMount = CreateDefaultSubobject<USceneComponent>(TEXT("GunMount"));
     GunMount->SetupAttachment(Camera);
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Box(TEXT("/Engine/BasicShapes/Cube.Cube"));
@@ -53,7 +55,7 @@ void ADGDefender::BeginPlay()
 void ADGDefender::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
-    const float AimFOV = GetDefault<UDGSettings>()->GetWeaponFamily(Weapon->GetFamily()).AimFOV;
+    const float AimFOV = Weapon->GetScopeFOV();
     const float TargetFOV = bAiming ? FMath::Clamp(AimFOV, 10.f, UnscopedFOV) : UnscopedFOV;
     if (!FMath::IsNearlyEqual(Camera->FieldOfView, TargetFOV))
     {
@@ -78,7 +80,18 @@ void ADGDefender::ApplyShotRecoil()
     const UDGSettings& Rules = *GetDefault<UDGSettings>();
     const float Scale = FMath::Max(0.f, Rules.GetWeaponFamily(Weapon->GetFamily()).RecoilScale);
     const float Pitch = FMath::Clamp(Rules.RecoilPitch, 0.f, 8.f) * Scale;
-    RecoilOffset = FMath::Min(18.f, RecoilOffset + Pitch);
+    const float Drift = Pitch * FMath::Clamp(Rules.RecoilDriftFraction, 0.f, 0.5f);
+    float SettledPitch = 0.f;
+    if (AController* AimController = GetController(); AimController && Drift > 0.f)
+    {
+        FRotator Aim = AimController->GetControlRotation();
+        const double Before = FRotator::NormalizeAxis(Aim.Pitch);
+        Aim.Pitch = FMath::Clamp(Before + Drift * FMath::FRandRange(0.55f, 1.25f), -89.5, 89.5);
+        Aim.Yaw = FRotator::NormalizeAxis(Aim.Yaw + Drift * FMath::FRandRange(-0.8f, 0.8f));
+        SettledPitch = FMath::Max(0.0, Aim.Pitch - Before);
+        AimController->SetControlRotation(Aim);
+    }
+    RecoilOffset = FMath::Min(18.f, RecoilOffset + Pitch - SettledPitch);
     GunMount->SetRelativeLocation(FVector(-2.f * RecoilOffset, 0, 0));
 }
 
@@ -92,6 +105,7 @@ void ADGDefender::EnterPhase(FVector Location, FRotator View, bool bDay)
     RecoilOffset = 0.f;
     bAiming = false;
     Camera->SetFieldOfView(UnscopedFOV);
+    Camera->PostProcessSettings.bOverride_AutoExposureBias = !bDay;
     GunMount->SetRelativeLocation(FVector::ZeroVector);
     GunMount->SetVisibility(!bDay, true);
 }
@@ -112,6 +126,8 @@ void ADGDefender::SetupPlayerInputComponent(UInputComponent* Input)
     Input->BindKey(EKeys::Two, IE_Pressed, this, &ADGDefender::ChooseTwo).bExecuteWhenPaused = true;
     Input->BindKey(EKeys::Three, IE_Pressed, this, &ADGDefender::ChooseThree).bExecuteWhenPaused = true;
     Input->BindKey(EKeys::E, IE_Pressed, this, &ADGDefender::Interact);
+    Input->BindKey(EKeys::Q, IE_Pressed, this, &ADGDefender::PreviousWorkshopPage);
+    Input->BindKey(EKeys::F, IE_Pressed, this, &ADGDefender::NextWorkshopPage);
     Input->BindKey(EKeys::Enter, IE_Pressed, this, &ADGDefender::Restart);
 }
 
@@ -143,11 +159,26 @@ void ADGDefender::Reload()
 void ADGDefender::StartAim()
 {
     const ADGDefenseMode* Mode = GetWorld()->GetAuthGameMode<ADGDefenseMode>();
-    const FDGWeaponFamily& Family = GetDefault<UDGSettings>()->GetWeaponFamily(Weapon->GetFamily());
-    if (Mode && !Mode->IsDay() && !Mode->bDefeated && Family.AimFOV > 0.f)
+    if (Mode && !Mode->IsDay() && !Mode->bDefeated && Weapon->GetScopeFOV() > 0.f)
     {
         bAiming = true;
         GunMount->SetVisibility(false, true);
+    }
+}
+
+void ADGDefender::PreviousWorkshopPage()
+{
+    if (ADGDefenseMode* Mode = GetWorld()->GetAuthGameMode<ADGDefenseMode>())
+    {
+        Mode->BrowseWorkshop(*this, -1);
+    }
+}
+
+void ADGDefender::NextWorkshopPage()
+{
+    if (ADGDefenseMode* Mode = GetWorld()->GetAuthGameMode<ADGDefenseMode>())
+    {
+        Mode->BrowseWorkshop(*this, 1);
     }
 }
 
@@ -189,7 +220,7 @@ void ADGDefender::ChooseSlot(int32 Slot)
     {
         if (Mode->IsDay())
         {
-            Mode->ChooseFamily(*this, Slot);
+            Mode->SelectWorkshopItem(*this, Slot);
         }
         else
         {
