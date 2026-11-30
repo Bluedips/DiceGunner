@@ -10,7 +10,7 @@ enum class EDGWeaponFamily : uint8 { Starter, Sniper, Shotgun, AR };
 UENUM()
 enum class EDGWeaponNode : uint8
 {
-    Damage, Pellets, Scope, Automatic, Magazine, Reload, Velocity, WeakPoint, Spread, Gravity, Range, FireRate,
+    Pellets = 1, Scope, Automatic, Magazine, Reload, Velocity, WeakPoint, Spread, Gravity, Range, FireRate,
     Precision, Burst, Refund
 };
 
@@ -19,7 +19,7 @@ struct FDGWeaponUpgrade
 {
     GENERATED_BODY()
 
-    UPROPERTY(EditAnywhere) EDGWeaponNode Node = EDGWeaponNode::Damage;
+    UPROPERTY(EditAnywhere) EDGWeaponNode Node = EDGWeaponNode::Pellets;
     UPROPERTY(EditAnywhere) FString Name;
     UPROPERTY(EditAnywhere) FString Description;
     UPROPERTY(EditAnywhere) EDGWeaponFamily RequiredFamily = EDGWeaponFamily::Starter;
@@ -58,6 +58,16 @@ struct FDGDiceFace
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FString Label;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0")) float DamageMultiplier = 1.f;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0")) float SplashRadius = 0.f;
+    float Repair = 0.f;
+    float Bomb = 0.f;
+    float Slow = 0.f;
+    float WeakPointBonus = 0.f;
+    float RefundChance = 0.f;
+    float WeakPointRepair = 0.f;
+    float SlowedDamageBonus = 0.f;
+    float CycleReduction = 0.f;
+    float SpreadReduction = 0.f;
+    float SplashDamageBonus = 0.f;
 };
 
 USTRUCT(BlueprintType)
@@ -66,10 +76,23 @@ struct FDGAccessory
     GENERATED_BODY()
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FString Name;
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="1", ClampMax="20")) int32 MaxRank = 3;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FString Icon;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FString Description;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0", ToolTip="0 allows unlimited ranks.")) int32 MaxRank = 0;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0", ClampMax="6", ToolTip="0 affects every round. 1-6 affect only that face.")) int32 TargetFace = 0;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0")) float DamagePerRank = 0.f;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0")) float SplashRadiusPerRank = 0.f;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0")) float FaceWeightPerRank = 0.f;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0")) float RepairPerRank = 0.f;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0")) float BombPerRank = 0.f;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0")) float SlowPerRank = 0.f;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0")) float WeakPointPerRank = 0.f;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0")) float RefundChancePerRank = 0.f;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0")) float WeakPointRepairPerRank = 0.f;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0")) float SlowedDamagePerRank = 0.f;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0")) float CycleReductionPerRank = 0.f;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0")) float SpreadReductionPerRank = 0.f;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0")) float SplashDamagePerRank = 0.f;
 };
 
 USTRUCT(BlueprintType)

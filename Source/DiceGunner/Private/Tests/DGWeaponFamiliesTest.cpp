@@ -100,9 +100,15 @@ bool FDGWeaponFamiliesTest::RunTest(const FString& Parameters)
                 Target->IsWeakPoint(Trace.GetComponent()));
             const float Damage = CurrentGun->GetRoundDamage(
                 Current->Progression->ResolveRound(CurrentGun->GetLoadedRounds()[0]));
+            TestTrue(TEXT("Extra projectile can be purchased for the sniper"), CurrentGun->UpgradeNode(EDGWeaponNode::Pellets));
+            for (int32 Rank = 0; Rank < 4; ++Rank)
+            {
+                CurrentGun->UpgradeNode(EDGWeaponNode::Spread);
+            }
             CurrentGun->Fire();
+            TestEqual(TEXT("The shot splits into two projectiles"), CurrentGun->GetLastPelletCount(), 2);
             const float Remaining = Target->TakeDamage(Stats.Health, FDamageEvent(), Controller, Current);
-            TestTrue(TEXT("Scoped sniper shot applies its weak-point multiplier"),
+            TestTrue(TEXT("Two weak-point hits share one round's damage and retain the weak-point multiplier"),
                 FMath::IsNearlyEqual(Stats.Health - Remaining, Damage * CurrentGun->GetWeakPointMultiplier(), 0.05f));
             TestTrue(TEXT("Weak-point feedback is active"), CurrentGun->HasRecentWeakPointHit());
             FMinimalViewInfo AfterShot;

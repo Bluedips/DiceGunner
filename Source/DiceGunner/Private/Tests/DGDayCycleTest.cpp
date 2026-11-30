@@ -181,17 +181,23 @@ bool FDGDayCycleTest::RunTest(const FString& Parameters)
     MoveTo(DGInterior::Workbench);
     Mode->Interact(*Player);
     TestTrue(TEXT("First workshop visit opens the upgrade nodes"), Mode->IsWorkshopOpen());
+    APlayerController* WorkshopController = Player->GetController<APlayerController>();
+    TestTrue(TEXT("The workshop enables the cursor"), WorkshopController->bShowMouseCursor);
+    TestTrue(TEXT("The workshop holds the camera still"), WorkshopController->IsLookInputIgnored());
     TestTrue(TEXT("The base weapon starts with no purchased nodes"), Player->Weapon->GetRank() == 1);
     const int32 BeforeUpgrade = Mode->Salvage;
-    const int32 UpgradeCost = Player->Weapon->GetNodeCost(EDGWeaponNode::Damage);
+    const int32 UpgradeCost = Player->Weapon->GetNodeCost(EDGWeaponNode::Pellets);
     Mode->SelectWorkshopItem(*Player, 0);
     TestTrue(TEXT("The node upgrades the starting weapon"), Player->Weapon->GetFamily() == EDGWeaponFamily::Starter);
-    TestEqual(TEXT("First workshop purchase advances the damage node"), Player->Weapon->GetNodeRank(EDGWeaponNode::Damage), 1);
+    TestEqual(TEXT("First workshop purchase advances the projectile node"), Player->Weapon->GetNodeRank(EDGWeaponNode::Pellets), 1);
     TestEqual(TEXT("Only the node price is charged"), Mode->Salvage, BeforeUpgrade - UpgradeCost);
     Mode->BrowseWorkshop(*Player, 1);
     TestEqual(TEXT("The base weapon can browse further nodes"), Mode->GetWorkshopPage(), 1);
     TestTrue(TEXT("Former family unlocks can be bought for the base weapon"),
         Player->Weapon->CanUpgradeNode(EDGWeaponNode::Precision) && Player->Weapon->CanUpgradeNode(EDGWeaponNode::Burst));
+    Mode->Interact(*Player);
+    TestFalse(TEXT("Closing the workshop hides the cursor"), WorkshopController->bShowMouseCursor);
+    TestFalse(TEXT("Closing the workshop restores look input"), WorkshopController->IsLookInputIgnored());
 
     MoveTo(DGInterior::Bed);
     const int32 LastNight = Mode->NightNumber;

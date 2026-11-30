@@ -25,6 +25,8 @@ namespace
 void ADGDefenseHUD::DrawHUD()
 {
     Super::DrawHUD();
+    WorkshopRows.Reset();
+    WorkshopPrevious = WorkshopNext = WorkshopClose = FBox2D(ForceInit);
     const ADGDefenseMode* Mode = GetWorld()->GetAuthGameMode<ADGDefenseMode>();
     const ADGDefender* Player = Cast<ADGDefender>(GetOwningPawn());
     if (!Mode || !Mode->IsDay() || !Mode->GetStory().IsOpen())
@@ -65,6 +67,10 @@ void ADGDefenseHUD::DrawHUD()
     if (Mode->IsDay())
     {
         DrawDayHUD(*Mode, *Player);
+        if (!Progress.GetOffers().IsEmpty())
+        {
+            DrawAccessoryChoices(Progress);
+        }
         return;
     }
 
@@ -87,7 +93,7 @@ void ADGDefenseHUD::DrawHUD()
     if (DiceRows > 0)
     {
         const FDGDiceFace NextRound = Progress.ResolveRound(Rounds[0]);
-        const TCHAR* DamageLabel = bMultiProjectile ? TEXT("damage/projectile") : TEXT("damage");
+        const TCHAR* DamageLabel = bMultiProjectile ? TEXT("total damage") : TEXT("damage");
         FString Preview = FString::Printf(TEXT("NEXT   %d   /   %.0f %s"),
             Rounds[0], Weapon.GetRoundDamage(NextRound), DamageLabel);
         if (NextRound.SplashRadius > 0.f)
@@ -240,8 +246,25 @@ void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Pl
         const int32 PageCount = FMath::Max(1, FMath::DivideAndRoundUp(Nodes.Num(), Mode.WorkshopSlots));
         DrawText(FString::Printf(TEXT("WEAPON UPGRADES   /   %d energy"), Mode.Salvage),
             Gold, MenuX + 20, MenuY + 18, nullptr, 1.25f);
-        DrawText(FString::Printf(TEXT("Q / F  Browse   %d / %d     E  Close"), Page + 1, PageCount),
-            Ivory, MenuX + 20, MenuY + 51);
+        float MouseX = 0.f;
+        float MouseY = 0.f;
+        const APlayerController* Controller = GetOwningPlayerController();
+        const bool bHasMouse = Controller && Controller->GetMousePosition(MouseX, MouseY);
+        const FVector2D Mouse(MouseX, MouseY);
+        const auto DrawButton = [&](const TCHAR* Label, float Left, float ButtonWidth, bool bEnabled)
+        {
+            const float Top = MenuY + 46.f;
+            const FBox2D Bounds(FVector2D(Left, Top), FVector2D(Left + ButtonWidth, Top + 27.f));
+            const bool bHovered = bEnabled && bHasMouse && Bounds.IsInside(Mouse);
+            DrawRect(bHovered ? FLinearColor(0.22f, 0.19f, 0.12f) : FLinearColor(0.075f, 0.12f, 0.145f),
+                Left, Top, ButtonWidth, 27.f);
+            DrawText(Label, bEnabled ? Ivory : FLinearColor(0.48f, 0.52f, 0.53f), Left + 8.f, Top + 5.f);
+            return bEnabled ? Bounds : FBox2D(ForceInit);
+        };
+        WorkshopPrevious = DrawButton(TEXT("<  Q"), MenuX + 20.f, 50.f, Page > 0);
+        DrawText(FString::Printf(TEXT("%d / %d"), Page + 1, PageCount), Ivory, MenuX + 80.f, MenuY + 51.f);
+        WorkshopNext = DrawButton(TEXT("F  >"), MenuX + 130.f, 50.f, Page + 1 < PageCount);
+        WorkshopClose = DrawButton(TEXT("Close  E"), MenuX + Width - 100.f, 80.f, true);
         for (int32 Slot = 0; Slot < Mode.WorkshopSlots; ++Slot)
         {
             const int32 Index = Page * Mode.WorkshopSlots + Slot;
@@ -258,6 +281,10 @@ void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Pl
             const FString Cost = bAvailable ? FString::Printf(TEXT("%d energy"), Player.Weapon->GetNodeCost(Node.Node))
                 : (Rank >= FMath::Max(1, Node.MaxRank) ? TEXT("Complete") : TEXT("Incompatible"));
             const float Row = MenuY + 83.f + Slot * 55.f;
+            WorkshopRows.Emplace(FVector2D(MenuX + 12.f, Row - 3.f), FVector2D(MenuX + Width - 12.f, Row + 46.f));
+            const bool bHovered = bHasMouse && WorkshopRows.Last().IsInside(Mouse);
+            DrawRect(bHovered && bAvailable ? FLinearColor(0.22f, 0.19f, 0.12f) : FLinearColor(0.075f, 0.12f, 0.145f),
+                MenuX + 12.f, Row - 3.f, Width - 24.f, 49.f);
             DrawText(FString::Printf(TEXT("[%d]  %s   /   %s   /   %s"), Slot + 1, *Node.Name, *Progress, *Cost),
                 bAvailable ? Gold : Ivory, MenuX + 20, Row);
             DrawText(Node.Description, Ivory, MenuX + 20, Row + 22.f);
@@ -369,6 +396,60 @@ void ADGDefenseHUD::DrawStory(const UDGStory& Story)
     DisplayedStoryLine = Story.GetLineIndex();
 }
 
+void ADGDefenseHUD::ClickWorkshop(ADGDefenseMode& Mode, ADGDefender& Player) const
+{
+    float MouseX = 0.f;
+    float MouseY = 0.f;
+    const APlayerController* Controller = GetOwningPlayerController();
+    if (!Controller || !Controller->GetMousePosition(MouseX, MouseY)
+        || Mode.GetDayStation(Player) != EDGDayStation::Workshop)
+    {
+        return;
+    }
+    const FVector2D Mouse(MouseX, MouseY);
+    if (WorkshopClose.IsInside(Mouse))
+    {
+        Mode.Interact(Player);
+    }
+    else if (WorkshopPrevious.IsInside(Mouse))
+    {
+        Mode.BrowseWorkshop(Player, -1);
+    }
+    else if (WorkshopNext.IsInside(Mouse))
+    {
+        Mode.BrowseWorkshop(Player, 1);
+    }
+    else
+    {
+        for (int32 Slot = 0; Slot < WorkshopRows.Num(); ++Slot)
+        {
+            if (WorkshopRows[Slot].IsInside(Mouse))
+            {
+                Mode.SelectWorkshopItem(Player, Slot);
+                return;
+            }
+        }
+    }
+}
+
+int32 ADGDefenseHUD::GetAccessoryAtCursor() const
+{
+    const APlayerController* Player = GetOwningPlayerController();
+    float MouseX = 0.f;
+    float MouseY = 0.f;
+    if (Player && Player->GetMousePosition(MouseX, MouseY))
+    {
+        for (int32 Slot = 0; Slot < AccessoryChoiceBounds.Num(); ++Slot)
+        {
+            if (AccessoryChoiceBounds[Slot].IsInside(FVector2D(MouseX, MouseY)))
+            {
+                return Slot;
+            }
+        }
+    }
+    return INDEX_NONE;
+}
+
 void ADGDefenseHUD::DrawAccessoryChoices(const UDGProgression& Progress)
 {
     const TArray<int32>& Offers = Progress.GetOffers();
@@ -376,15 +457,29 @@ void ADGDefenseHUD::DrawAccessoryChoices(const UDGProgression& Progress)
     const FLinearColor Gold(1.f, 0.72f, 0.28f);
     const FLinearColor Ivory(1.f, 0.95f, 0.85f);
     const FLinearColor Muted(0.65f, 0.75f, 0.78f);
-    const float Width = FMath::Min(560.f, Canvas->ClipX - 36.f);
+    const float Width = FMath::Min(680.f, Canvas->ClipX - 36.f);
     const float Height = 94.f + 70.f * Offers.Num();
     const float X = (Canvas->ClipX - Width) * 0.5f;
-    const float Y = (Canvas->ClipY - Height) * 0.5f;
+    const int32 IconsPerRow = FMath::Max(1, FMath::FloorToInt((Width - 32.f) / 48.f));
+    int32 OwnedCount = 0;
+    for (int32 Index = 0; Index < Items.Num(); ++Index)
+    {
+        OwnedCount += Progress.Rank(Index) > 0;
+    }
+    const int32 IconRows = FMath::Max(1, FMath::DivideAndRoundUp(OwnedCount, IconsPerRow));
+    const float Y = FMath::Max(32.f + IconRows * 44.f, (Canvas->ClipY - Height) * 0.5f + 28.f);
     DrawRect(FLinearColor(0.01f, 0.015f, 0.023f, 0.66f), 0, 0, Canvas->ClipX, Canvas->ClipY);
     DrawRect(FLinearColor(0.025f, 0.046f, 0.06f), X, Y, Width, Height);
     DrawRect(Gold, X, Y, Width, 3.f);
     DrawText(TEXT("LEVEL UP"), Gold, X + 22.f, Y + 18.f, nullptr, 1.5f);
-    DrawText(TEXT("Choose an accessory to resume"), Ivory, X + 22.f, Y + 53.f, nullptr, 1.1f);
+    DrawText(TEXT("Click an accessory or press 1–3"), Ivory, X + 22.f, Y + 53.f, nullptr, 1.1f);
+    AccessoryChoiceBounds.Reset(Offers.Num());
+    for (int32 Slot = 0; Slot < Offers.Num(); ++Slot)
+    {
+        const float RowY = Y + 82.f + 70.f * Slot;
+        AccessoryChoiceBounds.Emplace(FVector2D(X + 16.f, RowY), FVector2D(X + Width - 16.f, RowY + 60.f));
+    }
+    const int32 HoveredChoice = GetAccessoryAtCursor();
 
     for (int32 Slot = 0; Slot < Offers.Num(); ++Slot)
     {
@@ -392,22 +487,51 @@ void ADGDefenseHUD::DrawAccessoryChoices(const UDGProgression& Progress)
         const FDGAccessory& Item = Items[Index];
         const int32 Rank = Progress.Rank(Index);
         const float RowY = Y + 82.f + 70.f * Slot;
-        DrawRect(FLinearColor(0.075f, 0.12f, 0.145f), X + 16.f, RowY, Width - 32.f, 60.f);
+        DrawRect(HoveredChoice == Slot ? FLinearColor(0.22f, 0.19f, 0.12f) : FLinearColor(0.075f, 0.12f, 0.145f),
+            X + 16.f, RowY, Width - 32.f, 60.f);
         DrawText(FString::FromInt(Slot + 1), Gold, X + 29.f, RowY + 18.f, nullptr, 1.35f);
         const FString Action = Rank == 0 ? TEXT("Acquire") : TEXT("Upgrade");
         DrawText(FString::Printf(TEXT("%s    %s Lv.%d"), *Item.Name, *Action, Rank + 1),
             Ivory, X + 64.f, RowY + 8.f, nullptr, 1.1f);
-        TArray<FString> Effects;
-        Effects.Add(Item.TargetFace == 0 ? FString(TEXT("All rounds")) : FString::Printf(TEXT("Face %d"), Item.TargetFace));
-        if (!FMath::IsNearlyZero(Item.DamagePerRank))
+        DrawText(Item.Description, Muted, X + 64.f, RowY + 34.f);
+    }
+
+    float MouseX = 0.f;
+    float MouseY = 0.f;
+    const APlayerController* Player = GetOwningPlayerController();
+    const bool bHasMouse = Player && Player->GetMousePosition(MouseX, MouseY);
+    const float InventoryY = Y - 3.f - IconRows * 44.f;
+    int32 HoveredItem = INDEX_NONE;
+    int32 IconIndex = 0;
+    DrawText(TEXT("OWNED ACCESSORIES"), Muted, X + 18.f, InventoryY - 19.f);
+    for (int32 Index = 0; Index < Items.Num(); ++Index)
+    {
+        const int32 Rank = Progress.Rank(Index);
+        if (Rank <= 0)
         {
-            Effects.Add(FString::Printf(TEXT("%+.0f%% damage"), Item.DamagePerRank * 100.f));
+            continue;
         }
-        if (Item.SplashRadiusPerRank > 0.f)
+        const FDGAccessory& Item = Items[Index];
+        const float IconX = X + 18.f + (IconIndex % IconsPerRow) * 48.f;
+        const float IconY = InventoryY + (IconIndex / IconsPerRow) * 44.f;
+        ++IconIndex;
+        const FBox2D Bounds(FVector2D(IconX, IconY), FVector2D(IconX + 42.f, IconY + 38.f));
+        const bool bHovered = bHasMouse && Bounds.IsInside(FVector2D(MouseX, MouseY));
+        DrawRect(bHovered ? FLinearColor(0.22f, 0.19f, 0.12f) : FLinearColor(0.075f, 0.12f, 0.145f),
+            IconX, IconY, 42.f, 38.f);
+        DrawText(FString::Printf(TEXT("%d %s"), Item.TargetFace, *Item.Icon), Gold, IconX + 5.f, IconY + 3.f);
+        DrawText(FString::Printf(TEXT("Lv.%d"), Rank), Ivory, IconX + 5.f, IconY + 20.f);
+        if (bHovered)
         {
-            Effects.Add(FString::Printf(TEXT("+%.1fm splash"), Item.SplashRadiusPerRank / 100.f));
+            HoveredItem = Index;
         }
-        DrawText(FString::Join(Effects, TEXT("   /   ")), Muted, X + 64.f, RowY + 34.f);
+    }
+    if (Items.IsValidIndex(HoveredItem))
+    {
+        const FDGAccessory& Item = Items[HoveredItem];
+        DrawRect(FLinearColor(0.035f, 0.06f, 0.08f), X + 16.f, Y + 12.f, Width - 32.f, 65.f);
+        DrawText(FString::Printf(TEXT("%s  /  Lv.%d"), *Item.Name, Progress.Rank(HoveredItem)), Gold, X + 26.f, Y + 17.f);
+        DrawText(Item.Description, Ivory, X + 26.f, Y + 42.f);
     }
 }
 
@@ -506,6 +630,11 @@ void ADGDefenseHUD::DrawEnemyWarnings(const ADGDefenseMode& Mode)
                 const float Fraction = FMath::Clamp(Enemy->GetHealth() / Enemy->GetMaxHealth(), 0.f, 1.f);
                 DrawRect(FLinearColor(0.025f, 0.014f, 0.019f, 0.92f), BarX, BarY, BarWidth, 7.f);
                 DrawRect(FLinearColor(0.96f, 0.22f, 0.20f), BarX + 1.f, BarY + 1.f, (BarWidth - 2.f) * Fraction, 5.f);
+                if (Enemy->GetBombPower() > 0.f)
+                {
+                    DrawText(FString::Printf(TEXT("* %.0f"), Enemy->GetBombPower()),
+                        FLinearColor(1.f, 0.7f, 0.12f), BarX, FMath::Max(0.f, BarY - 16.f));
+                }
             }
             if (bHeadVisible || bBodyVisible)
             {

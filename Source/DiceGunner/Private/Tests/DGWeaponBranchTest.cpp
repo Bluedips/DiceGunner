@@ -56,13 +56,13 @@ bool FDGWeaponBranchTest::RunTest(const FString& Parameters)
 
     UDGWeapon& Weapon = *Player->Weapon;
     Weapon.EquipFamily(EDGWeaponFamily::Sniper);
-    TestTrue(TEXT("Damage node can be purchased"), Weapon.UpgradeNode(EDGWeaponNode::Damage));
-    TestTrue(TEXT("Damage node can be purchased again"), Weapon.UpgradeNode(EDGWeaponNode::Damage));
+    TestTrue(TEXT("Reload node can be purchased"), Weapon.UpgradeNode(EDGWeaponNode::Reload));
+    TestTrue(TEXT("Reload node can be purchased again"), Weapon.UpgradeNode(EDGWeaponNode::Reload));
     TestTrue(TEXT("Scope can be mixed in"), Weapon.UpgradeNode(EDGWeaponNode::Scope));
     TestFalse(TEXT("Scope can only be purchased once"), Weapon.UpgradeNode(EDGWeaponNode::Scope));
     TestTrue(TEXT("Automatic fire independently unlocks"), Weapon.UpgradeNode(EDGWeaponNode::Automatic));
-    TestEqual(TEXT("Damage ranks remain separate"), Weapon.GetNodeRank(EDGWeaponNode::Damage), 2);
-    TestTrue(TEXT("Precision node is independent of scope and damage"), Weapon.UpgradeNode(EDGWeaponNode::Precision));
+    TestEqual(TEXT("Reload ranks remain separate"), Weapon.GetNodeRank(EDGWeaponNode::Reload), 2);
+    TestTrue(TEXT("Precision node is independent of scope and reload speed"), Weapon.UpgradeNode(EDGWeaponNode::Precision));
     if (!TestEqual(TEXT("Precision has exactly one round"), Weapon.GetLoadedRounds().Num(), 1))
     {
         return false;

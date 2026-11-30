@@ -18,10 +18,17 @@ struct FDGBurst
 
 struct FDGShot
 {
-    float Damage = 0.f;
+    float RoundDamage = 0.f;
+    int32 ProjectileCount = 1;
     float WeakPointMultiplier = 1.f;
     float SplashRadius = 0.f;
-    bool bSplashApplied = false;
+    float Repair = 0.f;
+    float Bomb = 0.f;
+    float Slow = 0.f;
+    float RefundChance = 0.f;
+    float WeakPointRepair = 0.f;
+    float SlowedDamageBonus = 0.f;
+    float SplashDamageBonus = 0.f;
     bool bRefundOnHit = false;
     bool bRefundOnWeakPoint = false;
     int32 RoundFace = 0;

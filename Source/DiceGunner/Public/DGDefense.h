@@ -97,6 +97,9 @@ public:
     bool IsBoss() const { return bBoss; }
     float GetHealth() const { return Health; }
     float GetMaxHealth() const { return FMath::Max(1.f, Stats.Health); }
+    float GetBombPower() const { return BombPower; }
+    void ApplyRoundStatus(float Bomb, float Slow);
+    bool IsSlowed() const;
     FVector GetHeadMarkerLocation() const;
     bool IsWeakPoint(const UPrimitiveComponent* Component) const;
     bool IsCharging() const { return ChargeRemaining > 0.f; }
@@ -154,6 +157,9 @@ private:
     FDGEnemyStats Stats;
     FVector Lighthouse;
     float Health = 1.f;
+    float BombPower = 0.f;
+    float SlowStrength = 0.f;
+    double SlowUntil = 0.0;
     float AttackRemaining = 0.f;
     float SwimPhase = 0.f;
     bool bBoss = false;
@@ -209,6 +215,7 @@ private:
     bool bDay = true;
     UPROPERTY() TObjectPtr<UDGStory> Story;
     bool bWorkshopOpen = false;
+    void SetWorkshopOpen(bool bOpen);
     int32 WorkshopPage = 0;
     FString DayMessage;
     FTimerHandle RestTimer;
@@ -241,6 +248,8 @@ public:
     virtual void DrawHUD() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     void ShowDamage(ADGSeaMonster& Enemy, float Amount);
+    int32 GetAccessoryAtCursor() const;
+    void ClickWorkshop(ADGDefenseMode& Mode, ADGDefender& Player) const;
 
 private:
     struct FFloatingDamage
@@ -254,6 +263,11 @@ private:
     };
 
     TArray<FFloatingDamage> FloatingDamage;
+    TArray<FBox2D> AccessoryChoiceBounds;
+    TArray<FBox2D> WorkshopRows;
+    FBox2D WorkshopPrevious{ForceInit};
+    FBox2D WorkshopNext{ForceInit};
+    FBox2D WorkshopClose{ForceInit};
     void DrawBossHealth(const ADGDefenseMode& Mode);
     void DrawFloatingDamage();
     void DrawLoadedRounds(TConstArrayView<int32> Rounds, float X, float Y, int32 DicePerRow);

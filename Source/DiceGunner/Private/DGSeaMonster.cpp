@@ -277,7 +277,8 @@ void ADGSeaMonster::Tick(float DeltaSeconds)
     }
     else if (Distance > AttackRadius + 1.f)
     {
-        Position += Direction * FMath::Min(Distance - AttackRadius, FMath::Max(1.f, Stats.Speed) * DeltaSeconds);
+        const float SpeedScale = IsSlowed() ? 1.f - SlowStrength : 1.f;
+        Position += Direction * FMath::Min(Distance - AttackRadius, FMath::Max(1.f, Stats.Speed) * SpeedScale * DeltaSeconds);
     }
     else
     {
@@ -475,6 +476,22 @@ void ADGSeaMonster::HideChargeWisps()
     }
 }
 
+bool ADGSeaMonster::IsSlowed() const
+{
+    return GetWorld()->GetTimeSeconds() < SlowUntil;
+}
+
+void ADGSeaMonster::ApplyRoundStatus(float Bomb, float Slow)
+{
+    BombPower += FMath::Max(0.f, Bomb);
+    if (Slow > 0.f)
+    {
+        const double Now = GetWorld()->GetTimeSeconds();
+        SlowStrength = FMath::Clamp(FMath::Max(Now < SlowUntil ? SlowStrength : 0.f, Slow), 0.f, 0.70f);
+        SlowUntil = Now + 2.5;
+    }
+}
+
 float ADGSeaMonster::TakeDamage(float DamageAmount, const FDamageEvent& DamageEvent,
     AController* EventInstigator, AActor* DamageCauser)
 {
@@ -521,8 +538,14 @@ float ADGSeaMonster::TakeDamage(float DamageAmount, const FDamageEvent& DamageEv
     }
     const float Threshold = GetMaxHealth() * FMath::Clamp(Rules.BossChargeThreshold, 0.01f, 0.99f);
     const bool bTriggersCharge = bBoss && !bChargeTriggered && Health - DamageAmount <= Threshold;
-    const float Taken = bTriggersCharge ? FMath::Max(0.f, Health - Threshold) : FMath::Min(Health, DamageAmount);
+    const bool bExplodes = !bTriggersCharge && BombPower > 0.f && Health - DamageAmount <= BombPower;
+    const float Taken = bTriggersCharge ? FMath::Max(0.f, Health - Threshold)
+        : bExplodes ? Health : FMath::Min(Health, DamageAmount);
     Health -= Taken;
+    if (bExplodes)
+    {
+        ADGImpactEffect::Spawn(*GetWorld(), GetActorLocation(), false);
+    }
     if (bTriggersCharge)
     {
         BeginBossCharge();

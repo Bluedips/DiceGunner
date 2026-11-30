@@ -10,6 +10,7 @@
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Controller.h"
+#include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -117,7 +118,7 @@ void ADGDefender::SetupPlayerInputComponent(UInputComponent* Input)
     Input->BindAxis(TEXT("DGRight"), this, &ADGDefender::MoveRight);
     Input->BindAxis(TEXT("DGYaw"), this, &ADGDefender::AddControllerYawInput);
     Input->BindAxis(TEXT("DGPitch"), this, &ADGDefender::AddControllerPitchInput);
-    Input->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ADGDefender::Fire);
+    Input->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ADGDefender::Fire).bExecuteWhenPaused = true;
     Input->BindKey(EKeys::LeftMouseButton, IE_Released, this, &ADGDefender::StopFire).bExecuteWhenPaused = true;
     Input->BindKey(EKeys::RightMouseButton, IE_Pressed, this, &ADGDefender::StartAim);
     Input->BindKey(EKeys::RightMouseButton, IE_Released, this, &ADGDefender::StopAim).bExecuteWhenPaused = true;
@@ -143,6 +144,28 @@ void ADGDefender::MoveRight(float Value)
 
 void ADGDefender::Fire()
 {
+    if (!Progression->GetOffers().IsEmpty())
+    {
+        APlayerController* Player = GetController<APlayerController>();
+        if (ADGDefenseHUD* HUD = Player ? Cast<ADGDefenseHUD>(Player->GetHUD()) : nullptr)
+        {
+            Progression->Choose(HUD->GetAccessoryAtCursor());
+        }
+        return;
+    }
+    if (UGameplayStatics::IsGamePaused(this))
+    {
+        return;
+    }
+    if (ADGDefenseMode* Mode = GetWorld()->GetAuthGameMode<ADGDefenseMode>(); Mode && Mode->IsWorkshopOpen())
+    {
+        APlayerController* Player = GetController<APlayerController>();
+        if (ADGDefenseHUD* HUD = Player ? Cast<ADGDefenseHUD>(Player->GetHUD()) : nullptr)
+        {
+            HUD->ClickWorkshop(*Mode, *this);
+        }
+        return;
+    }
     Weapon->StartFire();
 }
 

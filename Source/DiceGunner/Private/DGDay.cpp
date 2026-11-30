@@ -127,7 +127,7 @@ void ADGDefenseMode::UpdateExteriorLighting() const
 void ADGDefenseMode::StartDay()
 {
     bDay = true;
-    bWorkshopOpen = false;
+    SetWorkshopOpen(false);
     DayMessage = NightNumber > 0 ? TEXT("Boss wave cleared.") : FString();
     Salvage += FMath::Max(0, GetDefault<UDGStorySettings>()->DailyEnergy);
     UpdateExteriorLighting();
@@ -150,7 +150,7 @@ void ADGDefenseMode::StartNight()
     RestTimer.Invalidate();
     bDay = false;
     Story->EndDay();
-    bWorkshopOpen = false;
+    SetWorkshopOpen(false);
     bBreak = true;
     bBossWave = false;
     ++NightNumber;
@@ -210,6 +210,34 @@ void ADGDefenseMode::BrowseWorkshop(const ADGDefender& Player, int32 Direction)
     }
 }
 
+void ADGDefenseMode::SetWorkshopOpen(bool bOpen)
+{
+    if (bWorkshopOpen == bOpen)
+    {
+        return;
+    }
+    bWorkshopOpen = bOpen;
+    WorkshopPage = 0;
+    if (APlayerController* Controller = GetWorld()->GetFirstPlayerController())
+    {
+        Controller->SetIgnoreLookInput(bOpen);
+        Controller->SetIgnoreMoveInput(bOpen);
+        const ADGDefender* Player = Cast<ADGDefender>(Controller->GetPawn());
+        const bool bShowCursor = bOpen || (Player && !Player->Progression->GetOffers().IsEmpty());
+        Controller->bShowMouseCursor = bShowCursor;
+        if (bShowCursor)
+        {
+            FInputModeGameAndUI InputMode;
+            InputMode.SetHideCursorDuringCapture(false);
+            Controller->SetInputMode(InputMode);
+        }
+        else
+        {
+            Controller->SetInputMode(FInputModeGameOnly());
+        }
+    }
+}
+
 void ADGDefenseMode::Interact(ADGDefender& Player)
 {
     if (!bDay || IsResting() || bDefeated)
@@ -225,7 +253,7 @@ void ADGDefenseMode::Interact(ADGDefender& Player)
     const EDGDayStation Station = GetDayStation(Player);
     if (Station != EDGDayStation::Workshop)
     {
-        bWorkshopOpen = false;
+        SetWorkshopOpen(false);
     }
     switch (Station)
     {
@@ -254,8 +282,7 @@ void ADGDefenseMode::Interact(ADGDefender& Player)
         }
         break;
     case EDGDayStation::Workshop:
-        bWorkshopOpen = !bWorkshopOpen;
-        WorkshopPage = 0;
+        SetWorkshopOpen(!bWorkshopOpen);
         break;
     case EDGDayStation::Bed:
         if (Story->IsFirstBriefingRequired())

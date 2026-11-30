@@ -9,6 +9,7 @@
 #include "DrawDebugHelpers.h"
 #include "Engine/World.h"
 #include "GameFramework/Controller.h"
+#include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "TimerManager.h"
 
@@ -52,7 +53,7 @@ void UDGProgression::RefreshOffers()
         TArray<int32> Eligible;
         for (int32 Index = 0; Index < Items.Num(); ++Index)
         {
-            if (Rank(Index) < Items[Index].MaxRank)
+            if (Items[Index].MaxRank <= 0 || Rank(Index) < Items[Index].MaxRank)
             {
                 Eligible.Add(Index);
             }
@@ -72,11 +73,31 @@ void UDGProgression::RefreshOffers()
         {
             UGameplayStatics::SetGamePaused(this, false);
             bPausedForChoice = false;
+            ADGDefender* Player = Cast<ADGDefender>(GetOwner());
+            if (APlayerController* Controller = Player ? Player->GetController<APlayerController>() : nullptr)
+            {
+                const ADGDefenseMode* Mode = GetWorld()->GetAuthGameMode<ADGDefenseMode>();
+                if (!Mode || !Mode->IsWorkshopOpen())
+                {
+                    Controller->bShowMouseCursor = false;
+                    Controller->SetInputMode(FInputModeGameOnly());
+                }
+            }
         }
     }
     else if (!bPausedForChoice)
     {
         bPausedForChoice = UGameplayStatics::SetGamePaused(this, true);
+        if (ADGDefender* Player = Cast<ADGDefender>(GetOwner()))
+        {
+            if (APlayerController* Controller = Player->GetController<APlayerController>())
+            {
+                FInputModeGameAndUI InputMode;
+                InputMode.SetHideCursorDuringCapture(false);
+                Controller->SetInputMode(InputMode);
+                Controller->bShowMouseCursor = true;
+            }
+        }
     }
 }
 
@@ -98,15 +119,64 @@ FDGDiceFace UDGProgression::ResolveRound(int32 Face) const
     float BonusDamage = 0.f;
     for (const auto& Pair : Ranks)
     {
+        if (!Rules.Accessories.IsValidIndex(Pair.Key))
+        {
+            continue;
+        }
         const FDGAccessory& Item = Rules.Accessories[Pair.Key];
         if (Item.TargetFace == 0 || Item.TargetFace == Face)
         {
             BonusDamage += Pair.Value * Item.DamagePerRank;
             Round.SplashRadius += Pair.Value * Item.SplashRadiusPerRank;
+            Round.Repair += Pair.Value * Item.RepairPerRank;
+            Round.Bomb += Pair.Value * Item.BombPerRank;
+            Round.Slow += Pair.Value * Item.SlowPerRank;
+            Round.WeakPointBonus += Pair.Value * Item.WeakPointPerRank;
+            Round.RefundChance += Pair.Value * Item.RefundChancePerRank;
+            Round.WeakPointRepair += Pair.Value * Item.WeakPointRepairPerRank;
+            Round.SlowedDamageBonus += Pair.Value * Item.SlowedDamagePerRank;
+            Round.CycleReduction += Pair.Value * Item.CycleReductionPerRank;
+            Round.SpreadReduction += Pair.Value * Item.SpreadReductionPerRank;
+            Round.SplashDamageBonus += Pair.Value * Item.SplashDamagePerRank;
         }
     }
     Round.DamageMultiplier *= 1.f + BonusDamage;
     return Round;
+}
+
+float UDGProgression::GetFaceWeight(int32 Face) const
+{
+    const TArray<FDGAccessory>& Items = GetDefault<UDGSettings>()->Accessories;
+    float Weight = 1.f;
+    for (int32 Index = 0; Index < Items.Num(); ++Index)
+    {
+        if (Items[Index].TargetFace == Face || Items[Index].TargetFace == 0)
+        {
+            Weight += Rank(Index) * Items[Index].FaceWeightPerRank;
+        }
+    }
+    return FMath::Max(0.f, Weight);
+}
+
+int32 UDGProgression::RollRoundFace() const
+{
+    float Weights[DiceSides];
+    float Total = 0.f;
+    for (int32 Index = 0; Index < DiceSides; ++Index)
+    {
+        Weights[Index] = GetFaceWeight(Index + 1);
+        Total += Weights[Index];
+    }
+    float Roll = FMath::FRand() * Total;
+    for (int32 Index = 0; Index < DiceSides - 1; ++Index)
+    {
+        Roll -= Weights[Index];
+        if (Roll < 0.f)
+        {
+            return Index + 1;
+        }
+    }
+    return DiceSides;
 }
 
 void UDGWeapon::BeginPlay()
@@ -122,9 +192,10 @@ void UDGWeapon::LoadMagazine()
     ++MagazineGeneration;
     AutoReloadAfter = 0.0;
     LoadedRounds.Reset(MagazineCapacity);
+    const ADGDefender* Player = Cast<ADGDefender>(GetOwner());
     for (int32 Index = 0; Index < MagazineCapacity; ++Index)
     {
-        LoadedRounds.Add(FMath::RandRange(1, DiceSides));
+        LoadedRounds.Add(Player ? Player->Progression->RollRoundFace() : FMath::RandRange(1, DiceSides));
     }
 }
 
@@ -142,8 +213,7 @@ float UDGWeapon::GetRoundDamage(const FDGDiceFace& Face) const
 {
     const UDGSettings& Rules = *GetDefault<UDGSettings>();
     const FDGWeaponFamily& Data = Rules.GetWeaponFamily(Family);
-    return Rules.ShotDamage * Face.DamageMultiplier * Data.DamageScale
-        * FMath::Max(0.05f, 1.f + NodeValue(EDGWeaponNode::Damage));
+    return Rules.ShotDamage * Face.DamageMultiplier * Data.DamageScale;
 }
 
 float UDGWeapon::GetProjectileSpeed() const
@@ -325,14 +395,21 @@ bool UDGWeapon::FireRound(const TSharedPtr<FDGBurst>& Burst, int32 BurstIndex)
     LoadedRounds.RemoveAt(0, 1, EAllowShrinking::No);
     if (BurstIndex <= 0)
     {
-        const float CycleScale = FMath::Max(0.35f, 1.f - NodeValue(EDGWeaponNode::FireRate));
+        const float CycleScale = FMath::Max(0.35f, 1.f - NodeValue(EDGWeaponNode::FireRate) - Face.CycleReduction);
         const float Interval = FMath::Max(0.05f, Rules.ShotInterval * Weapon.IntervalScale * CycleScale);
         NextFireAt = GetWorld()->GetTimeSeconds() + (Burst ? FMath::Max(Interval, Weapon.BurstInterval * 3.f) : Interval);
     }
     const TSharedRef<FDGShot> Shot = MakeShared<FDGShot>();
-    Shot->Damage = GetRoundDamage(Face);
-    Shot->WeakPointMultiplier = GetWeakPointMultiplier();
+    Shot->RoundDamage = GetRoundDamage(Face);
+    Shot->WeakPointMultiplier = GetWeakPointMultiplier() + Face.WeakPointBonus;
     Shot->SplashRadius = Face.SplashRadius;
+    Shot->Repair = Face.Repair;
+    Shot->Bomb = Face.Bomb;
+    Shot->Slow = Face.Slow;
+    Shot->RefundChance = FMath::Clamp(Face.RefundChance, 0.f, 1.f);
+    Shot->WeakPointRepair = Face.WeakPointRepair;
+    Shot->SlowedDamageBonus = Face.SlowedDamageBonus;
+    Shot->SplashDamageBonus = Face.SplashDamageBonus;
     Shot->bRefundOnHit = GetNodeRank(EDGWeaponNode::Refund) > 0;
     Shot->bRefundOnWeakPoint = GetNodeRank(EDGWeaponNode::Precision) > 0;
     Shot->RoundFace = RoundFace;
@@ -349,9 +426,11 @@ bool UDGWeapon::FireRound(const TSharedPtr<FDGBurst>& Burst, int32 BurstIndex)
     const int32 MinPellets = FMath::Clamp(Weapon.MinPellets + Extra, 1, 16);
     const int32 MaxPellets = FMath::Clamp(Weapon.MaxPellets + Extra, MinPellets, 16);
     const int32 PelletCount = FMath::RandRange(MinPellets, MaxPellets);
+    Shot->ProjectileCount = PelletCount;
     LastPelletCount = PelletCount;
     const float BaseSpread = PelletCount > 1 ? FMath::Max(2.f, Weapon.SpreadDegrees) : 0.f;
-    const float Spread = FMath::DegreesToRadians(FMath::Clamp(BaseSpread - NodeValue(EDGWeaponNode::Spread), 0.f, 25.f));
+    const float Spread = FMath::DegreesToRadians(FMath::Clamp(
+        BaseSpread - NodeValue(EDGWeaponNode::Spread) - Face.SpreadReduction, 0.f, 25.f));
     FCollisionQueryParams Query(SCENE_QUERY_STAT(DGShot), false, Player);
     FActorSpawnParameters ProjectileSpawn;
     ProjectileSpawn.Owner = Player;
@@ -360,7 +439,7 @@ bool UDGWeapon::FireRound(const TSharedPtr<FDGBurst>& Burst, int32 BurstIndex)
     const float Range = Rules.Range * Weapon.RangeScale * FMath::Max(0.1f, 1.f + NodeValue(EDGWeaponNode::Range));
     const float Speed = GetProjectileSpeed();
     const float GravityScale = GetProjectileGravityScale();
-    if (Shot->bRefundOnHit && LoadedRounds.IsEmpty())
+    if ((Shot->bRefundOnHit || Shot->RefundChance > 0.f) && LoadedRounds.IsEmpty())
     {
         AutoReloadAfter = GetWorld()->GetTimeSeconds() + Range / Speed + 0.15;
     }
@@ -411,9 +490,10 @@ void UDGWeapon::ResolveImpact(const FHitResult& Hit, FDGShot& Shot)
     {
         WeakPointFeedbackUntil = GetWorld()->GetTimeSeconds() + 0.3;
     }
-    if (Shot.SplashRadius > 0.f && !Shot.bSplashApplied)
+    const bool bWasSlowed = Monster->IsSlowed();
+    const float ProjectileDamage = Shot.RoundDamage / Shot.ProjectileCount;
+    if (Shot.SplashRadius > 0.f)
     {
-        Shot.bSplashApplied = true;
         TArray<FOverlapResult> Nearby;
         GetWorld()->OverlapMultiByObjectType(Nearby, Hit.ImpactPoint, FQuat::Identity,
             FCollisionObjectQueryParams(ECC_WorldDynamic), FCollisionShape::MakeSphere(Shot.SplashRadius));
@@ -425,17 +505,33 @@ void UDGWeapon::ResolveImpact(const FHitResult& Hit, FDGShot& Shot)
             if (Other && !Damaged.Contains(Other))
             {
                 Damaged.Add(Other);
-                UGameplayStatics::ApplyDamage(Other, Shot.Damage * 0.6f, Player->GetController(), Player, nullptr);
+                UGameplayStatics::ApplyDamage(Other, ProjectileDamage * (0.6f + Shot.SplashDamageBonus),
+                    Player->GetController(), Player, nullptr);
             }
         }
     }
-    if (Shot.bRefundOnHit || (Shot.bRefundOnWeakPoint && bWeakPoint))
+    if (!Monster->IsCharging())
+    {
+        Monster->ApplyRoundStatus(Shot.Bomb, Shot.Slow);
+        const float Repair = Shot.Repair + (bWeakPoint ? Shot.WeakPointRepair : 0.f);
+        if (Repair > 0.f)
+        {
+            if (ADGDefenseMode* Mode = GetWorld()->GetAuthGameMode<ADGDefenseMode>())
+            {
+                Mode->LighthouseHP = FMath::Min(GetDefault<UDGSettings>()->LighthouseHP, Mode->LighthouseHP + Repair);
+            }
+        }
+    }
+    if (Shot.bRefundOnHit || (Shot.bRefundOnWeakPoint && bWeakPoint)
+        || (Shot.RefundChance > 0.f && FMath::FRand() < Shot.RefundChance))
     {
         RestoreRound(Shot);
         Shot.bRefundOnHit = false;
         Shot.bRefundOnWeakPoint = false;
+        Shot.RefundChance = 0.f;
     }
-    float Damage = Shot.Damage * (bWeakPoint ? Shot.WeakPointMultiplier : 1.f);
+    float Damage = ProjectileDamage * (bWeakPoint ? Shot.WeakPointMultiplier : 1.f)
+        * (bWasSlowed ? 1.f + Shot.SlowedDamageBonus : 1.f);
     if (Shot.Burst && Shot.BurstIndex >= 0 && (Shot.Burst->HitMask & (1 << Shot.BurstIndex)) == 0)
     {
         FDGBurst& Burst = *Shot.Burst;

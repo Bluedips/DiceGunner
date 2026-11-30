@@ -20,6 +20,8 @@ public:
     void Choose(int32 Slot);
     int32 XPNeeded() const;
     FDGDiceFace ResolveRound(int32 Face) const;
+    int32 RollRoundFace() const;
+    float GetFaceWeight(int32 Face) const;
     int32 Rank(int32 Index) const;
     const TArray<int32>& GetOffers() const { return Offers; }
 
