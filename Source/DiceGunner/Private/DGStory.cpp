@@ -136,7 +136,7 @@ void UDGStory::AnswerCall()
     }
 }
 
-void UDGStory::TuneRadio()
+void UDGStory::TuneRadio(const TCHAR* Forecast)
 {
     if (IsOpen())
     {
@@ -146,15 +146,11 @@ void UDGStory::TuneRadio()
     {
         return Entry.Day == Day && !Entry.Lines.IsEmpty();
     });
-    if (Program)
-    {
-        OpenProgram(*Program, true);
-    }
-    else
-    {
-        OpenProgram({Day, {{TEXT("라디오"), FString::Printf(TEXT("‘등대 근무 %d일차. 오늘의 연안 방송을 시작합니다.’"), Day)},
-            {TEXT("라디오"), TEXT("멀리서 음악이 들리다가 잡음에 묻힌다.")}}}, true);
-    }
+    FDGStoryProgram Broadcast = Program ? *Program
+        : FDGStoryProgram{Day, {{TEXT("라디오"), FString::Printf(TEXT("‘등대 근무 %d일차. 오늘의 연안 방송을 시작합니다.’"), Day)},
+            {TEXT("라디오"), TEXT("멀리서 음악이 들리다가 잡음에 묻힌다.")}}};
+    Broadcast.Lines.Add({TEXT("라디오 · 연안 기상"), Forecast});
+    OpenProgram(Broadcast, true);
     if (Day == 1)
     {
         PlayStoryCue(*this, true);

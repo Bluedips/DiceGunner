@@ -133,6 +133,9 @@ public:
     UPROPERTY(Config, EditAnywhere, Category="Weapon") FDGWeaponFamily AR;
     UPROPERTY(Config, EditAnywhere, Category="Weapon") TArray<FDGWeaponUpgrade> WeaponUpgrades;
     UPROPERTY(Config, EditAnywhere, Category="Day", meta=(ClampMin="0")) int32 RepairCost = 12;
+    UPROPERTY(Config, EditAnywhere, Category="Day") bool bEnableWeatherTestConsole = false;
+    UPROPERTY(Config, EditAnywhere, Category="Environment", meta=(ClampMin="0", ClampMax="20")) int32 DistantLighthousesPerSide = 8;
+    UPROPERTY(Config, EditAnywhere, Category="Environment", meta=(ClampMin="1000")) float DistantLighthouseSpacing = 20000.f;
     UPROPERTY(Config, EditAnywhere, Category="Day", meta=(ClampMin="1")) float RepairHealth = 45.f;
     UPROPERTY(Config, EditAnywhere, Category="Day", meta=(ClampMin="100")) float InteractionRange = 210.f;
     UPROPERTY(Config, EditAnywhere, Category="Dice", meta=(ToolTip="Entries in order from die face 1 to 6.")) TArray<FDGDiceFace> FireFaces;

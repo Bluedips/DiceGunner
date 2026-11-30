@@ -34,8 +34,9 @@ ADGSeaMonster::ADGSeaMonster()
 
     LeftFin = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("LeftFin"));
     RightFin = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("RightFin"));
-    Eyes = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Eyes"));
-    for (UStaticMeshComponent* Part : {LeftFin.Get(), RightFin.Get(), Eyes.Get()})
+    LeftEye = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("LeftEye"));
+    RightEye = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("RightEye"));
+    for (UStaticMeshComponent* Part : {LeftFin.Get(), RightFin.Get(), LeftEye.Get(), RightEye.Get()})
     {
         Part->SetupAttachment(Body);
         Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -48,18 +49,27 @@ ADGSeaMonster::ADGSeaMonster()
     RightFin->SetRelativeRotation(FRotator(0, 0, 38));
     LeftFin->SetRelativeScale3D(FVector(0.35, 0.32, 0.9));
     RightFin->SetRelativeScale3D(FVector(0.35, 0.32, 0.9));
-    Eyes->SetStaticMesh(Sphere.Object);
-    Eyes->SetRelativeLocation(FVector(31, 0, 18));
-    Eyes->SetRelativeScale3D(FVector(0.36, 0.8, 0.22));
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> Glow(TEXT("/Game/DiceGunner/Materials/M_BeaconGlass.M_BeaconGlass"));
+    for (UStaticMeshComponent* Eye : {LeftEye.Get(), RightEye.Get()})
+    {
+        const float Side = Eye == LeftEye.Get() ? -1.f : 1.f;
+        Eye->SetStaticMesh(Cone.Object);
+        Eye->SetRelativeLocation(FVector(44, Side * 27.f, 20));
+        Eye->SetRelativeRotation(FRotator(0, 0, Side * 65.f));
+        Eye->SetRelativeScale3D(FVector(0.102, 0.11, 0.28));
+        Eye->SetCastShadow(false);
+        if (Glow.Succeeded())
+        {
+            Eye->SetMaterial(0, Glow.Object);
+        }
+    }
 
     WeakPoint = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("WeakPoint"));
     WeakPoint->SetupAttachment(Body);
     WeakPoint->SetStaticMesh(Sphere.Object);
-    static ConstructorHelpers::FObjectFinder<UMaterialInterface> Glow(TEXT("/Game/DiceGunner/Materials/M_BeaconGlass.M_BeaconGlass"));
     if (Glow.Succeeded())
     {
         WeakPoint->SetMaterial(0, Glow.Object);
-        Eyes->SetMaterial(0, Glow.Object);
     }
     WeakPoint->SetRelativeLocation(FVector(WeakPointOffset, 0.0, WeakPointOffset) / MonsterBodyScale);
     WeakPoint->SetRelativeScale3D(FVector(0.24, 0.29, 0.22));
@@ -219,12 +229,12 @@ void ADGSeaMonster::Initialize(const FDGEnemyStats& InStats, bool bIsBoss, FVect
     {
         Marker->SetVectorParameterValue(TEXT("Color"), WeakPointColor);
     }
-    for (UStaticMeshComponent* Part : {Body.Get(), LeftFin.Get(), RightFin.Get(), Eyes.Get()})
+    for (UStaticMeshComponent* Part : {Body.Get(), LeftFin.Get(), RightFin.Get(), LeftEye.Get(), RightEye.Get()})
     {
         if (UMaterialInstanceDynamic* Material = Part->CreateAndSetMaterialInstanceDynamic(0))
         {
             Material->SetVectorParameterValue(TEXT("Color"),
-                Part == Eyes ? FLinearColor::White : Shell);
+                Part == LeftEye.Get() || Part == RightEye.Get() ? FLinearColor::White : Shell);
         }
     }
 }

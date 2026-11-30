@@ -1,4 +1,5 @@
 #include "DGDefense.h"
+#include "Components/InstancedStaticMeshComponent.h"
 
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
@@ -69,6 +70,7 @@ AActor* ADGDefenseMode::ChoosePlayerStart_Implementation(AController* Player)
 void ADGDefenseMode::StartPlay()
 {
     BuildArena();
+    BuildDistantLighthouses();
     BuildInterior();
     const UDGSettings& Rules = *GetDefault<UDGSettings>();
     LighthouseHP = FMath::Max(1.f, Rules.LighthouseHP);
@@ -84,6 +86,7 @@ void ADGDefenseMode::Tick(float DeltaSeconds)
     {
         return;
     }
+    TickNightWeather(DeltaSeconds);
     if (bBreak)
     {
         PhaseTime = FMath::Max(0.f, PhaseTime - DeltaSeconds);
@@ -212,6 +215,99 @@ void ADGDefenseMode::DamageLighthouse(float Damage)
     }
 }
 
+void ADGDefenseMode::BuildDistantLighthouses()
+{
+    const UDGSettings& Rules = *GetDefault<UDGSettings>();
+    const int32 Count = FMath::Clamp(Rules.DistantLighthousesPerSide, 0, 20);
+    if (Count == 0 || !ArenaCylinder)
+    {
+        return;
+    }
+    DistantLighthouses = GetWorld()->SpawnActor<AActor>();
+    if (!DistantLighthouses)
+    {
+        return;
+    }
+    const float Spacing = FMath::Max(1000.f, Rules.DistantLighthouseSpacing);
+    struct FPartGroup
+    {
+        UStaticMesh* Mesh;
+        UMaterialInterface* Material;
+        FLinearColor Color;
+        UInstancedStaticMeshComponent* Component;
+    };
+    TArray<FPartGroup> Groups;
+    BuildLighthouseExterior([this, Count, Spacing, &Groups](UStaticMesh* Mesh, FVector Position,
+        FVector Dimensions, float Yaw, FLinearColor Color, bool, bool, UMaterialInterface* Material)
+    {
+        const FPartGroup* Group = Groups.FindByPredicate([=](const FPartGroup& Entry)
+        {
+            return Entry.Mesh == Mesh && Entry.Material == Material && Entry.Color == Color;
+        });
+        if (!Group)
+        {
+            UInstancedStaticMeshComponent* Part = NewObject<UInstancedStaticMeshComponent>(DistantLighthouses);
+            Part->SetStaticMesh(Mesh);
+            Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            Part->SetCanEverAffectNavigation(false);
+            Part->SetCastShadow(false);
+            Part->SetMaterial(0, Material);
+            if (!DistantLighthouses->GetRootComponent())
+            {
+                DistantLighthouses->SetRootComponent(Part);
+            }
+            else
+            {
+                Part->SetupAttachment(DistantLighthouses->GetRootComponent());
+            }
+            DistantLighthouses->AddInstanceComponent(Part);
+            Group = &Groups.Add_GetRef({Mesh, Material, Color, Part});
+        }
+        for (int32 Index = 1; Index <= Count && Index * Spacing < DGDeck::SeaHalfExtent; ++Index)
+        {
+            for (const float Side : {-1.f, 1.f})
+            {
+                Group->Component->AddInstance(FTransform(FRotator(0, Yaw, 0),
+                    Position + FVector(0, Index * Spacing * Side, 0), Dimensions / 100.f));
+            }
+        }
+    });
+    for (const FPartGroup& Group : Groups)
+    {
+        Group.Component->RegisterComponent();
+        if (UMaterialInstanceDynamic* Tint = Group.Component->CreateDynamicMaterialInstance(0))
+        {
+            Tint->SetVectorParameterValue(TEXT("Color"), Group.Color);
+        }
+    }
+    for (int32 Index = 1; Index <= Count && Index * Spacing < DGDeck::SeaHalfExtent; ++Index)
+    {
+        for (const float Side : {-1.f, 1.f})
+        {
+            const FVector Offset(0, Index * Spacing * Side, 0);
+            DistantLighthouseLights.Add(SpawnLighthouseLight(Offset, true));
+            DistantLighthouseLights.Add(SpawnLighthouseLight(Offset, false));
+        }
+    }
+}
+
+APointLight* ADGDefenseMode::SpawnLighthouseLight(const FVector& Offset, bool bLantern)
+{
+    const float Height = bLantern ? BeaconHeight + 45.f : DGDeck::SeaHeight + 500.f;
+    APointLight* Lamp = GetWorld()->SpawnActor<APointLight>(Offset + FVector(0, 0, Height), FRotator::ZeroRotator);
+    if (Lamp)
+    {
+        UPointLightComponent* Light = Lamp->PointLightComponent;
+        Light->SetMobility(EComponentMobility::Movable);
+        Light->SetLightColor(FLinearColor(1.f, 0.62f, 0.29f));
+        Light->SetAttenuationRadius(bLantern ? 2550.f : 1930.f);
+        Light->SetVolumetricScatteringIntensity(bLantern ? 0.5f : 0.15f);
+        Light->SetCastShadows(false);
+        Light->SetIntensity(bLantern ? 15000.f : 3600.f);
+    }
+    return Lamp;
+}
+
 void ADGDefenseMode::BuildArena()
 {
     UWorld* World = GetWorld();
@@ -255,7 +351,7 @@ void ADGDefenseMode::BuildArena()
             UStaticMeshComponent* Dome = NightSkyDome->GetStaticMeshComponent();
             Dome->SetMobility(EComponentMobility::Movable);
             Dome->SetStaticMesh(ArenaSphere);
-            Dome->SetWorldScale3D(FVector(1700.0));
+            Dome->SetWorldScale3D(FVector(2.1f * DGDeck::SeaHalfExtent / 100.f));
             Dome->SetMaterial(0, NightSkyMaterial);
             Dome->SetCollisionEnabled(ECollisionEnabled::NoCollision);
             Dome->SetCastShadow(false);
@@ -285,8 +381,6 @@ void ADGDefenseMode::BuildArena()
 
     const FLinearColor Sea(0.008f, 0.076f, 0.108f);
     const FLinearColor Stone(0.11f, 0.135f, 0.14f);
-    const FLinearColor Ivory(0.67f, 0.59f, 0.45f);
-    const FLinearColor Red(0.31f, 0.056f, 0.042f);
     OceanSurface = Place(Cube, FVector(0, 0, DGDeck::SeaHeight - 12),
         FVector(2.f * DGDeck::SeaHalfExtent, 2.f * DGDeck::SeaHalfExtent, 24), 0, Sea, false, false, OceanMaterial);
     if (OceanSurface)
@@ -295,12 +389,12 @@ void ADGDefenseMode::BuildArena()
     }
     const float AttackRadius = GetDefault<UDGSettings>()->GetEnemyAttackRadius();
     const float Diameter = 2.f * AttackRadius;
-    if (UMaterialInstanceDynamic* AttackWater = Place(Cylinder, FVector(0, 0, DGDeck::SeaHeight + 3.f),
-        FVector(Diameter, Diameter, 2.f), 0, FLinearColor(0.32f, 0.023f, 0.031f), false, false, AttackWaterMaterial))
+    AttackWaterSurface = Place(Cylinder, FVector(0, 0, DGDeck::SeaHeight + 3.f),
+        FVector(Diameter, Diameter, 2.f), 0, FLinearColor(0.32f, 0.023f, 0.031f), false, false, AttackWaterMaterial);
+    if (AttackWaterSurface)
     {
-        AttackWater->SetScalarParameterValue(TEXT("ZoneRadius"), AttackRadius);
+        AttackWaterSurface->SetScalarParameterValue(TEXT("ZoneRadius"), AttackRadius);
     }
-    Place(Cylinder, FVector(0, 0, -92), FVector(950, 950, 42), 0, Stone, false, true, LighthouseMaterial);
     FRandomStream ShoreRandom(174);
     for (int32 Index = 0; Index < 16; ++Index)
     {
@@ -312,6 +406,24 @@ void ADGDefenseMode::BuildArena()
         Place(ArenaSphere, Radial * Offset + FVector(0, 0, DGDeck::SeaHeight - 18.f), Dimensions,
             Yaw, Stone * ShoreRandom.FRandRange(0.48f, 0.83f), false, false);
     }
+    BuildLighthouseExterior([&Place](UStaticMesh* Mesh, FVector Position, FVector Dimensions, float Yaw,
+        FLinearColor Color, bool bWalkable, bool bBlocksShots, UMaterialInterface* Material)
+    {
+        Place(Mesh, Position, Dimensions, Yaw, Color, bWalkable, bBlocksShots, Material);
+    });
+    BeaconLamp = SpawnLighthouseLight(FVector::ZeroVector, true);
+    ShoreLight = SpawnLighthouseLight(FVector::ZeroVector, false);
+}
+
+void ADGDefenseMode::BuildLighthouseExterior(TFunctionRef<void(UStaticMesh*, FVector, FVector, float,
+    FLinearColor, bool, bool, UMaterialInterface*)> Place) const
+{
+    UStaticMesh* Cube = ArenaCube;
+    UStaticMesh* Cylinder = ArenaCylinder;
+    const FLinearColor Stone(0.11f, 0.135f, 0.14f);
+    const FLinearColor Ivory(0.67f, 0.59f, 0.45f);
+    const FLinearColor Red(0.31f, 0.056f, 0.042f);
+    Place(Cylinder, FVector(0, 0, -92), FVector(950, 950, 42), 0, Stone, false, true, LighthouseMaterial);
     for (int32 Band = 0; Band < 4; ++Band)
     {
         Place(Cylinder, FVector(0, 0, 64 + Band * 312), FVector(660, 660, 313), 0,
@@ -322,7 +434,7 @@ void ADGDefenseMode::BuildArena()
     Place(Cylinder, FVector(0, 0, DGDeck::Height + 247), FVector(730, 730, 56), 0, Stone, false, true, MetalMaterial);
     const float LanternHeight = BeaconHeight;
     Place(Cylinder, FVector(0, 0, LanternHeight), FVector(440, 440, 102), 0,
-        FLinearColor(1.f, 0.40f, 0.065f), false, true, BeaconMaterial);
+        FLinearColor(3.f, 1.20f, 0.195f), false, true, BeaconMaterial);
     Place(Cylinder, FVector(0, 0, DGDeck::Height + 382), FVector(520, 520, 24), 0, Stone, false, true, MetalMaterial);
     for (int32 Index = 0; Index < 12; ++Index)
     {
@@ -331,21 +443,6 @@ void ADGDefenseMode::BuildArena()
         Place(Cube, Radial * 221.f + FVector(0, 0, LanternHeight), FVector(15, 17, 114),
             Yaw, Stone, false, false, MetalMaterial);
     }
-    BeaconLamp = World->SpawnActor<APointLight>(FVector(0, 0, LanternHeight + 45.f), FRotator::ZeroRotator);
-    ShoreLight = World->SpawnActor<APointLight>(FVector(0, 0, DGDeck::SeaHeight + 500.f), FRotator::ZeroRotator);
-    for (APointLight* Lamp : {BeaconLamp.Get(), ShoreLight.Get()})
-    {
-        if (Lamp)
-        {
-            UPointLightComponent* Light = Lamp->PointLightComponent;
-            Light->SetMobility(EComponentMobility::Movable);
-            Light->SetLightColor(FLinearColor(1.f, 0.62f, 0.29f));
-            Light->SetAttenuationRadius(Lamp == BeaconLamp.Get() ? 2550.f : 1930.f);
-            Light->SetVolumetricScatteringIntensity(Lamp == BeaconLamp.Get() ? 0.5f : 0.15f);
-            Light->SetCastShadows(false);
-        }
-    }
-
     constexpr int32 Segments = 32;
     for (int32 Index = 0; Index < Segments; ++Index)
     {

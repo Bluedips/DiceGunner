@@ -49,7 +49,7 @@ bool FDGFirstDayStoryTest::RunTest(const FString& Parameters)
     Player->SetActorLocation(DGInterior::Radio + FVector(100.f, 0.f, DGInterior::Floor + 100.f));
     Mode->Interact(*Player);
     TestTrue(TEXT("Radio plays a separate program while the call remains pending"),
-        Story.IsRadioOpen() && Story.IsRinging() && Story.GetLineCount() == 3);
+        Story.IsRadioOpen() && Story.IsRinging() && Story.GetLineCount() == 4);
     while (Story.IsOpen())
     {
         Mode->Interact(*Player);

@@ -3,11 +3,14 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "DGCombat.h"
+#include "DGWeather.h"
 #include "DGImpactEffect.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/LineBatchComponent.h"
 #include "Engine/DamageEvents.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "Misc/AutomationTest.h"
 
@@ -199,6 +202,23 @@ bool FDGDayCycleTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("Closing the workshop hides the cursor"), WorkshopController->bShowMouseCursor);
     TestFalse(TEXT("Closing the workshop restores look input"), WorkshopController->IsLookInputIgnored());
 
+    if (Rules.bEnableWeatherTestConsole)
+    {
+        Player->SetActorLocation(DGInterior::WeatherConsole + FVector(0.f, 55.f, DGInterior::Floor + 100.f));
+        TestTrue(TEXT("Weather test console is interactive"), Mode->GetDayStation(*Player) == EDGDayStation::WeatherTest);
+        for (int32 Preset = 1; Preset <= FDGNightWeather::PresetCount; ++Preset)
+        {
+            Mode->Interact(*Player);
+            TestTrue(TEXT("Console overrides the selected night's weather"),
+                Mode->IsWeatherOverrideActive() && &Mode->GetWeatherForDay(Mode->GetDayNumber()) == &FDGNightWeather::ForDay(Preset));
+        }
+        Mode->Interact(*Player);
+        TestFalse(TEXT("The console cycles back to automatic"), Mode->IsWeatherOverrideActive());
+        for (int32 Preset = 0; Preset < FDGNightWeather::PresetCount; ++Preset)
+        {
+            Mode->Interact(*Player);
+        }
+    }
     MoveTo(DGInterior::Bed);
     const int32 LastNight = Mode->NightNumber;
     Mode->Interact(*Player);
@@ -212,6 +232,21 @@ bool FDGDayCycleTest::RunTest(const FString& Parameters)
             TestFalse(TEXT("Sleeping resumes combat at night"), ActiveMode->IsDay());
             TestEqual(TEXT("Night number advances"), ActiveMode->NightNumber, LastNight + 1);
             TestTrue(TEXT("Night returns the player to the exterior deck"), ActivePlayer->GetActorLocation().Z > DGDeck::Height);
+            if (GetDefault<UDGSettings>()->bEnableWeatherTestConsole)
+            {
+                bool bVisibleRain = false;
+                for (TActorIterator<AActor> Actor(ActiveMode->GetWorld()); Actor; ++Actor)
+                {
+                    const ULineBatchComponent* Drops = Actor->FindComponentByClass<ULineBatchComponent>();
+                    if (Drops && Drops->GetFName() == TEXT("RainStreaks"))
+                    {
+                        bVisibleRain = !Actor->IsHidden() && Drops->IsRegistered() && Drops->IsVisible()
+                            && !Drops->BatchedLines.IsEmpty() && Drops->BatchedLines.Num() <= 370;
+                        break;
+                    }
+                }
+                TestTrue(TEXT("Storm has registered world-space rain on a visible actor"), bVisibleRain);
+            }
         }
     }, 1.3f));
     return true;

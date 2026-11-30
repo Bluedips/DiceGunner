@@ -3,6 +3,7 @@
 #include "CanvasItem.h"
 #include "DGCombat.h"
 #include "DGStory.h"
+#include "DGWeather.h"
 #include "Engine/Canvas.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
@@ -232,6 +233,10 @@ void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Pl
         LabelStation(DGInterior::Bed, TEXT("BED"));
         LabelStation(DGInterior::Communicator, Story.IsRinging() ? TEXT("COMMUNICATOR  !") : TEXT("COMMUNICATOR"));
         LabelStation(DGInterior::Radio, TEXT("RADIO"));
+        if (Rules.bEnableWeatherTestConsole)
+        {
+            LabelStation(DGInterior::WeatherConsole, TEXT("WEATHER TEST"));
+        }
     }
     if (Mode.IsWorkshopOpen() && Station == EDGDayStation::Workshop)
     {
@@ -306,6 +311,10 @@ void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Pl
                 break;
             case EDGDayStation::Radio:
                 Prompt = TEXT("[E] Listen to the radio");
+                break;
+            case EDGDayStation::WeatherTest:
+                Prompt = FString::Printf(TEXT("[E] Cycle test weather   /   %s%s"),
+                    Mode.IsWeatherOverrideActive() ? TEXT("") : TEXT("Auto: "), Mode.GetWeatherForDay(Mode.GetDayNumber()).Name);
                 break;
             case EDGDayStation::Repair:
                 Prompt = FString::Printf(TEXT("[E] Repair lighthouse   /   %d energy"), Rules.RepairCost);

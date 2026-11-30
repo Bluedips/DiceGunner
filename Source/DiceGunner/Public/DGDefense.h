@@ -21,10 +21,11 @@ class ASkyLight;
 class AStaticMeshActor;
 class AExponentialHeightFog;
 class APointLight;
+class ULineBatchComponent;
 class UDGStory;
 class SWidget;
 
-enum class EDGDayStation : uint8 { None, Repair, Workshop, Bed, Communicator, Radio };
+enum class EDGDayStation : uint8 { None, Repair, Workshop, Bed, Communicator, Radio, WeatherTest };
 
 namespace DGDeck
 {
@@ -33,7 +34,7 @@ namespace DGDeck
     constexpr float WalkRadius = 480.f;
     constexpr float Height = 1250.f;
     constexpr float SeaHeight = -100.f;
-    constexpr float SeaHalfExtent = 90000.f;
+    constexpr float SeaHalfExtent = 200000.f;
 }
 
 namespace DGInterior
@@ -45,6 +46,7 @@ namespace DGInterior
     inline const FVector Bed(-220.f, 180.f, 0.f);
     inline const FVector Communicator(-115.f, -252.f, 0.f);
     inline const FVector Radio(-257.f, -85.f, 0.f);
+    inline const FVector WeatherConsole(-30.f, -268.f, 0.f);
 }
 
 UCLASS()
@@ -118,7 +120,8 @@ private:
     UPROPERTY(VisibleAnywhere) TObjectPtr<UStaticMeshComponent> Body;
     UPROPERTY(VisibleAnywhere) TObjectPtr<UStaticMeshComponent> LeftFin;
     UPROPERTY(VisibleAnywhere) TObjectPtr<UStaticMeshComponent> RightFin;
-    UPROPERTY(VisibleAnywhere) TObjectPtr<UStaticMeshComponent> Eyes;
+    UPROPERTY(VisibleAnywhere) TObjectPtr<UStaticMeshComponent> LeftEye;
+    UPROPERTY(VisibleAnywhere) TObjectPtr<UStaticMeshComponent> RightEye;
     UPROPERTY(VisibleAnywhere) TObjectPtr<UStaticMeshComponent> WeakPoint;
     UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> BossCores;
     UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> BossCrest;
@@ -189,6 +192,8 @@ public:
     bool bDefeated = false;
     bool IsDay() const { return bDay; }
     int32 GetDayNumber() const { return NightNumber + 1; }
+    const struct FDGNightWeather& GetWeatherForDay(int32 Day) const;
+    bool IsWeatherOverrideActive() const { return WeatherOverride != 0; }
     UDGStory& GetStory() const { return *Story; }
     bool IsResting() const { return RestTimer.IsValid(); }
     bool IsWorkshopOpen() const { return bWorkshopOpen; }
@@ -207,10 +212,20 @@ private:
     void SpawnMonster();
     bool SpawnMonster(bool bBoss);
     void BuildArena();
+    void BuildDistantLighthouses();
+    APointLight* SpawnLighthouseLight(const FVector& Offset, bool bLantern);
+    void BuildLighthouseExterior(TFunctionRef<void(UStaticMesh*, FVector, FVector, float, FLinearColor,
+        bool, bool, UMaterialInterface*)> Place) const;
     void BuildInterior();
     void StartDay();
     void StartNight();
     void UpdateExteriorLighting() const;
+    void TickNightWeather(float DeltaSeconds);
+    void UpdateRain(const struct FDGNightWeather& Weather);
+    float NightAge = 0.f;
+    int32 WeatherOverride = 0;
+    UPROPERTY() TObjectPtr<ULineBatchComponent> RainLines;
+    float RainLastUpdate = -1.f;
     bool Spend(int32 Cost);
     bool bDay = true;
     UPROPERTY() TObjectPtr<UDGStory> Story;
@@ -227,6 +242,7 @@ private:
     UPROPERTY() TObjectPtr<UStaticMesh> ArenaSphere;
     UPROPERTY() TObjectPtr<UMaterialInterface> OceanMaterial;
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> OceanSurface;
+    UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> AttackWaterSurface;
     UPROPERTY() TObjectPtr<UMaterialInterface> AttackWaterMaterial;
     UPROPERTY() TObjectPtr<UMaterialInterface> LighthouseMaterial;
     UPROPERTY() TObjectPtr<UMaterialInterface> MetalMaterial;
@@ -235,6 +251,8 @@ private:
     UPROPERTY() TObjectPtr<ASkyLight> ExteriorSky;
     UPROPERTY() TObjectPtr<AExponentialHeightFog> ExteriorFog;
     UPROPERTY() TObjectPtr<APointLight> BeaconLamp;
+    UPROPERTY() TObjectPtr<AActor> DistantLighthouses;
+    UPROPERTY() TArray<TObjectPtr<APointLight>> DistantLighthouseLights;
     UPROPERTY() TObjectPtr<APointLight> ShoreLight;
     UPROPERTY() TObjectPtr<UMaterialInterface> NightSkyMaterial;
     UPROPERTY() TObjectPtr<AStaticMeshActor> NightSkyDome;

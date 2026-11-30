@@ -1,0 +1,23 @@
+#pragma once
+
+#include "CoreMinimal.h"
+
+struct FDGNightWeather
+{
+    static constexpr int32 PresetCount = 5;
+    const TCHAR* Name;
+    const TCHAR* Forecast;
+    FLinearColor FogColor;
+    float FogDensity;
+    float FogStart;
+    float Moonlight;
+    float SkyLight;
+    float SeaBrightness;
+    int32 RainStreaks;
+    float Wind;
+    bool bStars;
+    bool bLightning;
+
+    static const FDGNightWeather& ForDay(int32 Day);
+    float Lightning(float NightAge) const;
+};

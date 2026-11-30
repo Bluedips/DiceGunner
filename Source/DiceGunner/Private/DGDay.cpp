@@ -1,8 +1,10 @@
 #include "DGDefense.h"
+#include "DGWeather.h"
 
 #include "Camera/PlayerCameraManager.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
+#include "Components/LineBatchComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -72,6 +74,11 @@ void ADGDefenseMode::BuildInterior()
     Place(Radio + FVector(0, 0, 101), FVector(75, 49, 30), FLinearColor(0.43f, 0.23f, 0.09f), MetalMaterial);
     Place(Radio + FVector(0, 23, 102), FVector(52, 6, 17), Slate, MetalMaterial);
     Place(Radio + FVector(-28, 0, 129), FVector(4, 4, 40), Slate, MetalMaterial);
+    if (GetDefault<UDGSettings>()->bEnableWeatherTestConsole)
+    {
+        Place(WeatherConsole + FVector(0, 0, 49), FVector(58, 58, 98), Slate, MetalMaterial);
+        Place(WeatherConsole + FVector(0, 4, 104), FVector(53, 46, 13), FLinearColor(0.11f, 0.58f, 0.9f), BeaconMaterial);
+    }
     Place(FVector(0, 0, 304), FVector(260, 48, 12), FLinearColor(1.f, 0.76f, 0.43f), BeaconMaterial);
     for (const float X : {-185.f, 180.f})
     {
@@ -88,30 +95,56 @@ void ADGDefenseMode::BuildInterior()
 
 void ADGDefenseMode::UpdateExteriorLighting() const
 {
+    const FDGNightWeather& Weather = GetWeatherForDay(NightNumber);
+    const bool bWetNight = !bDay && Weather.RainStreaks > 0;
+    const float WaveSpeed = !bDay && Weather.bLightning ? 3.f : 1.f;
     if (OceanSurface)
     {
-        OceanSurface->SetScalarParameterValue(TEXT("SurfaceBrightness"), bDay ? 1.f : 0.32f);
-        OceanSurface->SetScalarParameterValue(TEXT("Specular"), bDay ? 0.14f : 0.1f);
+        OceanSurface->SetScalarParameterValue(TEXT("SurfaceBrightness"), bDay ? 1.f : Weather.SeaBrightness);
+        OceanSurface->SetScalarParameterValue(TEXT("Specular"), bWetNight ? 0.f : (bDay ? 0.14f : 0.1f));
+        OceanSurface->SetScalarParameterValue(TEXT("WeatherRoughness"), bWetNight ? 1.f : 0.34f);
+        OceanSurface->SetScalarParameterValue(TEXT("WaveSpeed"), WaveSpeed);
+    }
+    if (AttackWaterSurface)
+    {
+        AttackWaterSurface->SetScalarParameterValue(TEXT("WaveSpeed"), WaveSpeed);
     }
     if (NightSkyDome)
     {
-        NightSkyDome->SetActorHiddenInGame(bDay);
+        NightSkyDome->SetActorHiddenInGame(bDay || !Weather.bStars);
+    }
+    if (DistantLighthouses)
+    {
+        DistantLighthouses->SetActorHiddenInGame(bDay);
+    }
+    for (APointLight* Lamp : DistantLighthouseLights)
+    {
+        if (Lamp)
+        {
+            Lamp->PointLightComponent->SetVisibility(!bDay);
+        }
     }
     if (ExteriorSun)
     {
         ExteriorSun->SetActorRotation(bDay ? FRotator(-39.f, -42.f, 0.f) : FRotator(-22.f, -152.f, 0.f));
-        ExteriorSun->GetComponent()->SetIntensity(bDay ? 3.5f : 0.85f);
+        ExteriorSun->GetComponent()->SetIntensity(bDay ? 3.5f : Weather.Moonlight);
+        // Hide the visible moon disk under heavy cloud cover, including during lightning.
+        const float MoonDiskVisibility = bWetNight ? 0.f : 1.f;
+        ExteriorSun->GetComponent()->SetAtmosphereSunDiskColorScale(FLinearColor(
+            MoonDiskVisibility, MoonDiskVisibility, MoonDiskVisibility));
         ExteriorSun->GetComponent()->SetLightColor(bDay ? FLinearColor(1.f, 0.93f, 0.85f) : FLinearColor(0.56f, 0.72f, 1.f));
         ExteriorSun->GetComponent()->SetVolumetricScatteringIntensity(bDay ? 1.f : 0.15f);
     }
     if (ExteriorSky)
     {
-        ExteriorSky->GetLightComponent()->SetIntensity(bDay ? 1.1f : 0.38f);
+        ExteriorSky->GetLightComponent()->SetIntensity(bDay ? 1.1f : Weather.SkyLight);
     }
     if (ExteriorFog)
     {
         ExteriorFog->GetComponent()->SetFogInscatteringColor(
-            bDay ? FLinearColor(0.30f, 0.47f, 0.59f) : FLinearColor(0.004f, 0.010f, 0.022f));
+            bDay ? FLinearColor(0.30f, 0.47f, 0.59f) : Weather.FogColor);
+        ExteriorFog->GetComponent()->SetFogDensity(bDay ? 0.028f : Weather.FogDensity);
+        ExteriorFog->GetComponent()->SetStartDistance(bDay ? 4200.f : Weather.FogStart);
         ExteriorFog->GetComponent()->SetVolumetricFog(!bDay);
     }
     if (BeaconLamp)
@@ -124,9 +157,87 @@ void ADGDefenseMode::UpdateExteriorLighting() const
     }
 }
 
+const FDGNightWeather& ADGDefenseMode::GetWeatherForDay(int32 Day) const
+{
+    return FDGNightWeather::ForDay(IsWeatherOverrideActive() ? WeatherOverride : Day);
+}
+
+void ADGDefenseMode::TickNightWeather(float DeltaSeconds)
+{
+    NightAge += DeltaSeconds;
+    const FDGNightWeather& Weather = GetWeatherForDay(NightNumber);
+    if (Weather.RainStreaks > 0)
+    {
+        UpdateRain(Weather);
+    }
+    if (Weather.bLightning && ExteriorSun)
+    {
+        ExteriorSun->GetComponent()->SetIntensity(Weather.Moonlight + 8.f * Weather.Lightning(NightAge));
+    }
+}
+
+void ADGDefenseMode::UpdateRain(const FDGNightWeather& Weather)
+{
+    constexpr float UpdateInterval = 1.f / 30.f;
+    if (NightAge - RainLastUpdate < UpdateInterval)
+    {
+        return;
+    }
+    RainLastUpdate = NightAge;
+    if (!RainLines)
+    {
+        if (GetNetMode() == NM_DedicatedServer)
+        {
+            return;
+        }
+        AActor* RainActor = GetWorld()->SpawnActor<AActor>();
+        if (!RainActor)
+        {
+            return;
+        }
+        RainLines = NewObject<ULineBatchComponent>(RainActor, TEXT("RainStreaks"));
+        RainActor->SetRootComponent(RainLines);
+        RainLines->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        RainLines->SetCanEverAffectNavigation(false);
+        RainLines->SetCastShadow(false);
+        RainActor->AddInstanceComponent(RainLines);
+        RainLines->RegisterComponent();
+        RainLines->SetComponentTickEnabled(false);
+    }
+
+    constexpr float Radius = 1150.f;
+    constexpr float Tall = 1350.f;
+    const int32 Count = Weather.RainStreaks * 2;
+    RainLines->BatchedLines.Reset(Count);
+    FRandomStream Placement(413);
+    const FVector StreakDirection = FVector(Weather.Wind, 0, -1).GetSafeNormal();
+    const FLinearColor Color(0.23f, 0.36f, 0.47f);
+    const auto Wrap = [](float Value) { return Value - FMath::FloorToFloat(Value); };
+    for (int32 Index = 0; Index < Count; ++Index)
+    {
+        const float Fall = NightAge * Placement.FRandRange(0.78f, 1.45f);
+        const float OffsetX = Placement.FRand();
+        const float OffsetY = Placement.FRand();
+        const float OffsetZ = Placement.FRand();
+        const float X = 2.f * Radius * (Wrap(OffsetX + Fall * Tall * Weather.Wind / (2.f * Radius)) - 0.5f);
+        const float Y = 2.f * Radius * (OffsetY - 0.5f);
+        const float Z = DGDeck::Height - 550.f + Tall * Wrap(OffsetZ - Fall);
+        const FVector Start(X, Y, Z);
+        const FVector End = Start + StreakDirection * Placement.FRandRange(52.f, 90.f);
+        RainLines->BatchedLines.Emplace(Start, End, Color, -1.f, 0.f, SDPG_World);
+    }
+    RainLines->SetVisibility(true);
+    RainLines->MarkRenderStateDirty();
+}
+
 void ADGDefenseMode::StartDay()
 {
     bDay = true;
+    if (RainLines)
+    {
+        RainLines->SetVisibility(false);
+        RainLines->Flush();
+    }
     SetWorkshopOpen(false);
     DayMessage = NightNumber > 0 ? TEXT("Boss wave cleared.") : FString();
     Salvage += FMath::Max(0, GetDefault<UDGStorySettings>()->DailyEnergy);
@@ -154,6 +265,8 @@ void ADGDefenseMode::StartNight()
     bBreak = true;
     bBossWave = false;
     ++NightNumber;
+    NightAge = 0.f;
+    RainLastUpdate = -1.f;
     PhaseTime = FMath::Max(0.05f, GetDefault<UDGSettings>()->BreakTime);
     UpdateExteriorLighting();
     if (APlayerController* Controller = GetWorld()->GetFirstPlayerController())
@@ -174,11 +287,17 @@ EDGDayStation ADGDefenseMode::GetDayStation(const ADGDefender& Player) const
     struct FStationLocation { EDGDayStation Station; FVector Position; };
     const FStationLocation Stations[] = {{EDGDayStation::Repair, RepairConsole},
         {EDGDayStation::Workshop, Workbench}, {EDGDayStation::Bed, Bed},
-        {EDGDayStation::Communicator, Communicator}, {EDGDayStation::Radio, Radio}};
+        {EDGDayStation::Communicator, Communicator}, {EDGDayStation::Radio, Radio},
+        {EDGDayStation::WeatherTest, WeatherConsole}};
+    const bool bWeatherConsoleEnabled = GetDefault<UDGSettings>()->bEnableWeatherTestConsole;
     EDGDayStation Closest = EDGDayStation::None;
     double ClosestDistance = FMath::Square(GetDefault<UDGSettings>()->InteractionRange);
     for (const FStationLocation& Station : Stations)
     {
+        if (Station.Station == EDGDayStation::WeatherTest && !bWeatherConsoleEnabled)
+        {
+            continue;
+        }
         const double Distance = FVector::DistSquared2D(Player.GetActorLocation(), Station.Position);
         if (Distance < ClosestDistance)
         {
@@ -268,7 +387,13 @@ void ADGDefenseMode::Interact(ADGDefender& Player)
         }
         break;
     case EDGDayStation::Radio:
-        Story->TuneRadio();
+        Story->TuneRadio(GetWeatherForDay(GetDayNumber()).Forecast);
+        break;
+    case EDGDayStation::WeatherTest:
+        WeatherOverride = (WeatherOverride + 1) % (FDGNightWeather::PresetCount + 1);
+        DayMessage = IsWeatherOverrideActive()
+            ? FString::Printf(TEXT("Test weather set to %s."), GetWeatherForDay(GetDayNumber()).Name)
+            : FString(TEXT("Test weather reset to automatic."));
         break;
     case EDGDayStation::Repair:
         if (LighthouseHP >= Rules.LighthouseHP)

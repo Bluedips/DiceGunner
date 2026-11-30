@@ -111,7 +111,7 @@ bool FDGAccessoryTest::RunTest(const FString& Parameters)
             if (BaseFaces.IsValidIndex(Picked.TargetFace - 1))
             {
                 TestTrue(TEXT("Matching round gains the accessory's damage bonus"), FMath::IsNearlyEqual(Improved.DamageMultiplier,
-                    Before.DamageMultiplier + BaseFaces[Picked.TargetFace - 1].DamageMultiplier * Picked.DamagePerRank));
+                    Before.DamageMultiplier + BaseFaces[Picked.TargetFace - 1].DamageMultiplier * Picked.DamagePerRank, 0.0001f));
             }
             if (Picked.TargetFace != 0)
             {

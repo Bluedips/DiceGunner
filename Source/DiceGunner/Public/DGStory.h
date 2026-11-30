@@ -44,7 +44,7 @@ public:
     void BeginDay(int32 DayNumber);
     void EndDay();
     void AnswerCall();
-    void TuneRadio();
+    void TuneRadio(const TCHAR* Forecast);
     void Advance();
     bool IsRinging() const { return bRinging; }
     bool IsOpen() const { return ActiveLines.IsValidIndex(LineIndex); }
