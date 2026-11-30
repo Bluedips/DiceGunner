@@ -51,7 +51,8 @@ void ADGDefenseHUD::DrawHUD()
     const float Y = Canvas->ClipY * 0.5f;
 
     DrawRect(Panel, 18, 18, 374, 146);
-    DrawText(FString::Printf(TEXT("LIGHTHOUSE   %.0f / %.0f"), Mode->LighthouseHP, Rules.LighthouseHP), Ivory, 32, 28, nullptr, 1.12f);
+    DrawText(FString::Printf(TEXT("LIGHTHOUSE %02d   %.0f / %.0f"), DGDeck::LighthouseNumber,
+        Mode->LighthouseHP, Rules.LighthouseHP), Ivory, 32, 28, nullptr, 1.12f);
     DrawRect(FLinearColor(0.16f, 0.21f, 0.25f), 32, 55, 346, 5);
     DrawRect(Gold, 32, 55, 346 * FMath::Clamp(Mode->LighthouseHP / FMath::Max(1.f, Rules.LighthouseHP), 0.f, 1.f), 5);
     const int32 NextWave = Mode->Wave + 1;
@@ -60,11 +61,15 @@ void ADGDefenseHUD::DrawHUD()
             ? TEXT("BOSS WAVE") : TEXT("Wave"), NextWave, FMath::CeilToInt(Mode->PhaseTime))
         : FString::Printf(TEXT("%s %d    /    %d threats"), Mode->bBossWave ? TEXT("BOSS WAVE") : TEXT("Wave"),
             Mode->Wave, Mode->PendingEnemies + Mode->LivingEnemies());
-    DrawText(Mode->IsDay() ? FString::Printf(TEXT("DAY %d"), Mode->GetDayNumber())
+    DrawText(Mode->IsDay() ? FString::Printf(TEXT("DAY %d"), Mode->GetStory().IsMemoryReset() ? 1 : Mode->GetDayNumber())
         : FString::Printf(TEXT("NIGHT %d   |   %s"), Mode->NightNumber, *Phase), Gold, 32, 70, nullptr, 1.1f);
     DrawText(FString::Printf(TEXT("Level %d    XP %d / %d"), Progress.Level, Progress.XP, Progress.XPNeeded()),
         Ivory, 32, 100);
     DrawText(FString::Printf(TEXT("ENERGY   %d"), Mode->Salvage), Gold, 32, 126);
+    if (!Mode->IsDay() && Mode->NightNumber == 5 && Mode->bBossWave && Mode->GetStory().IsSevenLost())
+    {
+        DrawText(TEXT("LIGHTHOUSE 07 HAS FALLEN"), FLinearColor(1.f, 0.32f, 0.23f), 32, 170, nullptr, 1.1f);
+    }
     if (Mode->IsDay())
     {
         DrawDayHUD(*Mode, *Player);
@@ -201,6 +206,13 @@ void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Pl
     const float Y = Canvas->ClipY * 0.5f;
     const EDGDayStation Station = Mode.GetDayStation(Player);
     const UDGStory& Story = Mode.GetStory();
+    if (Story.IsEndingFinished())
+    {
+        DrawRect(Panel, X - 160.f, Y - 52.f, 320.f, 104.f);
+        DrawText(Story.IsMemoryReset() ? TEXT("ENDING: LOOP") : TEXT("ENDING: ESCAPE"), Gold, X - 124.f, Y - 28.f, nullptr, 1.3f);
+        DrawText(TEXT("[Enter] Restart"), Ivory, X - 124.f, Y + 16.f);
+        return;
+    }
     if (Story.IsOpen())
     {
         DrawStory(Story);
@@ -233,6 +245,7 @@ void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Pl
         LabelStation(DGInterior::Bed, TEXT("BED"));
         LabelStation(DGInterior::Communicator, Story.IsRinging() ? TEXT("COMMUNICATOR  !") : TEXT("COMMUNICATOR"));
         LabelStation(DGInterior::Radio, TEXT("RADIO"));
+        LabelStation(DGInterior::BrightnessLever, TEXT("BEACON LEVER"));
         if (Rules.bEnableWeatherTestConsole)
         {
             LabelStation(DGInterior::WeatherConsole, TEXT("WEATHER TEST"));
@@ -307,7 +320,8 @@ void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Pl
             switch (Station)
             {
             case EDGDayStation::Communicator:
-                Prompt = Story.IsRinging() ? TEXT("[E] Answer the communicator") : TEXT("Communicator   /   Standby");
+                Prompt = Story.IsRinging() ? TEXT("[E] Answer the communicator")
+                    : Story.CanContactNeighbor() ? TEXT("[E] Contact a nearby lighthouse") : TEXT("Communicator   /   Standby");
                 break;
             case EDGDayStation::Radio:
                 Prompt = TEXT("[E] Listen to the radio");
@@ -316,6 +330,17 @@ void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Pl
                 Prompt = FString::Printf(TEXT("[E] Cycle test weather   /   %s%s"),
                     Mode.IsWeatherOverrideActive() ? TEXT("") : TEXT("Auto: "), Mode.GetWeatherForDay(Mode.GetDayNumber()).Name);
                 break;
+            case EDGDayStation::Brightness:
+            {
+                const TCHAR* Levels[] = {TEXT("Low"), TEXT("Medium"), TEXT("High")};
+                Prompt = FString::Printf(TEXT("[E] Beacon lever   /   %s   /   Enemy count x%.2f"),
+                    Levels[Mode.GetBrightnessLevel()], Mode.GetThreatMultiplier());
+                if (Mode.GetDayNumber() == 5 && Story.HasPromisedSevenHelp() && Mode.GetBrightnessLevel() == 0)
+                {
+                    Prompt += TEXT("   /   07 support off");
+                }
+                break;
+            }
             case EDGDayStation::Repair:
                 Prompt = FString::Printf(TEXT("[E] Repair lighthouse   /   %d energy"), Rules.RepairCost);
                 break;
@@ -323,7 +348,9 @@ void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Pl
                 Prompt = TEXT("[E] Open weapon upgrades");
                 break;
             case EDGDayStation::Bed:
-                Prompt = Story.IsFirstBriefingRequired() ? TEXT("Briefing required before sleeping") : TEXT("[E] Sleep until night");
+                Prompt = Story.IsFirstBriefingRequired() ? TEXT("Briefing required before sleeping")
+                    : Story.IsFirstNeighborCallRequired() ? TEXT("Wait for the neighboring lighthouse's call")
+                    : TEXT("[E] Sleep until night");
                 break;
             default:
                 Prompt = TEXT("Approach a station to interact.");
@@ -342,7 +369,7 @@ void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Pl
 
 void ADGDefenseHUD::DrawStory(const UDGStory& Story)
 {
-    if (DisplayedStoryLine == Story.GetLineIndex())
+    if (DisplayedStoryLine == Story.GetDisplayRevision())
     {
         return;
     }
@@ -366,9 +393,13 @@ void ADGDefenseHUD::DrawStory(const UDGStory& Story)
     const FLinearColor Accent = Story.IsRadioOpen() ? FLinearColor(0.43f, 0.78f, 0.74f)
         : FLinearColor(1.f, 0.72f, 0.28f);
     const FLinearColor Ivory(1.f, 0.95f, 0.85f);
-    const FText Prompt = FText::FromString(FString::Printf(TEXT("[E] %s   /   %d of %d"),
-        Story.GetLineIndex() + 1 == Story.GetLineCount() ? TEXT("Close") : TEXT("Continue"),
-        Story.GetLineIndex() + 1, Story.GetLineCount()));
+    const FText Prompt = FText::FromString(Story.IsDoorChoiceOpen()
+        ? FString(TEXT("[1] 문 앞의 방문자를 기습해 탈출한다    [2] 문을 열어 준다"))
+        : Story.IsSevenHelpChoiceOpen()
+        ? FString(TEXT("[1] 등대 밝기를 높여 돕는다    [2] 걱정을 전하고 교신을 마친다"))
+        : FString::Printf(TEXT("[E] %s   /   %d of %d"),
+            Story.GetLineIndex() + 1 == Story.GetLineCount() ? TEXT("Close") : TEXT("Continue"),
+            Story.GetLineIndex() + 1, Story.GetLineCount()));
     StoryOverlay = SNew(SOverlay).Visibility(EVisibility::HitTestInvisible)
         + SOverlay::Slot().VAlign(VAlign_Bottom).HAlign(HAlign_Center).Padding(0, 0, 0, 28)
         [
@@ -397,12 +428,13 @@ void ADGDefenseHUD::DrawStory(const UDGStory& Story)
                     + SVerticalBox::Slot().AutoHeight()
                     [
                         SNew(STextBlock).Text(Prompt).ColorAndOpacity(Accent)
+                        .Font(FSlateFontInfo(StoryFont, 16.f, TEXT("Regular"))).AutoWrapText(true)
                     ]
                 ]
             ]
         ];
     Viewport->AddViewportWidgetContent(StoryOverlay.ToSharedRef(), 20);
-    DisplayedStoryLine = Story.GetLineIndex();
+    DisplayedStoryLine = Story.GetDisplayRevision();
 }
 
 void ADGDefenseHUD::ClickWorkshop(ADGDefenseMode& Mode, ADGDefender& Player) const

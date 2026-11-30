@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "DGCombat.h"
+#include "DGStory.h"
 #include "DGWeather.h"
 #include "DGImpactEffect.h"
 #include "Components/StaticMeshComponent.h"
@@ -41,19 +42,113 @@ bool FDGDayCycleTest::RunTest(const FString& Parameters)
     }
 
     const UDGSettings& Rules = *GetDefault<UDGSettings>();
-    Mode->Wave = FMath::Max(1, Rules.BossEvery) - 1;
-    Mode->bBreak = true;
-    Mode->PhaseTime = 0.f;
-    Mode->Tick(0.f);
-    while (Mode->PendingEnemies > 0)
+    for (const int32 Choice : {0, 1})
     {
-        const int32 Previous = Mode->PendingEnemies;
-        Mode->Tick(FMath::Max(1.f, Rules.SpawnInterval));
-        if (!TestTrue(TEXT("Wave spawn progresses"), Mode->PendingEnemies < Previous))
+        UDGStory* Branch = NewObject<UDGStory>(Mode);
+        Branch->RegisterComponent();
+        Branch->BeginDay(1);
+        Branch->AnswerCall();
+        while (Branch->IsOpen())
         {
-            return false;
+            Branch->Advance();
+        }
+        Branch->BeginDay(5);
+        Branch->AnswerCall();
+        Branch->Advance();
+        Branch->ContactNeighbor();
+        Branch->Advance();
+        TestTrue(TEXT("Day five presents lighthouse seven's help choice"), Branch->IsSevenHelpChoiceOpen());
+        Branch->Advance();
+        TestTrue(TEXT("Advance cannot bypass the decision"), Branch->IsSevenHelpChoiceOpen());
+        TestTrue(TEXT("Either choice continues the conversation"), Branch->ChooseSevenHelp(Choice));
+        TestEqual(TEXT("Only accepting promises support"), Branch->HasPromisedSevenHelp(), Choice == 0);
+        while (Branch->IsOpen())
+        {
+            Branch->Advance();
+        }
+        Branch->TuneRadio(TEXT("Test forecast"));
+        TestEqual(TEXT("Day five radio ends with the interrupted broadcast"), Branch->GetLineCount(), 3);
+        while (Branch->IsOpen())
+        {
+            Branch->Advance();
+        }
+        Branch->BeginDay(6);
+        Branch->AnswerCall();
+        TestEqual(TEXT("Seven calls before the officer only when helped and the broadcast was heard"),
+            Branch->GetLine().Speaker, FString(Choice == 0 ? TEXT("7호 등대") : TEXT("작전관")));
+        while (Branch->IsOpen())
+        {
+            Branch->Advance();
+        }
+        if (Choice == 0)
+        {
+            TestTrue(TEXT("The officer calls after Seven hangs up"), Branch->IsRinging());
+            Branch->AnswerCall();
+            while (Branch->IsOpen())
+            {
+                Branch->Advance();
+            }
+            Branch->ContactNeighbor();
+            TestTrue(TEXT("Calling Seven after the officer opens the escape discussion"),
+                Branch->IsOpen() && Branch->GetLine().Text.Contains(TEXT("라디오")));
+        }
+        Branch->BeginDay(8);
+        Branch->AnswerCall();
+        Branch->Advance();
+        Branch->Advance();
+        TestTrue(TEXT("Answering day eight returns the story to the first briefing"),
+            Branch->IsMemoryReset() && Branch->IsOpen() && Branch->GetLine().Speaker == TEXT("작전관"));
+        while (Branch->IsOpen())
+        {
+            Branch->Advance();
+        }
+        TestTrue(TEXT("The memory loop ends after the first briefing"), Branch->IsEndingFinished());
+        Branch->EndDay();
+        Branch->DestroyComponent();
+    }
+    const int32 StartingEnergy = Mode->Salvage;
+    int32 CarrierKills = 0;
+    int32 NormalKills = 0;
+    do
+    {
+        if (Mode->bBreak)
+        {
+            Mode->PhaseTime = 0.f;
+            Mode->Tick(0.f);
+        }
+        while (Mode->PendingEnemies > 0)
+        {
+            const int32 Previous = Mode->PendingEnemies;
+            Mode->Tick(FMath::Max(1.f, Rules.SpawnInterval));
+            if (!TestTrue(TEXT("Wave spawn progresses"), Mode->PendingEnemies < Previous))
+            {
+                return false;
+            }
+        }
+        if (!Mode->bBossWave)
+        {
+            for (ADGSeaMonster* Enemy : Mode->GetLivingEnemies().Array())
+            {
+                ++NormalKills;
+                if (Enemy->GetEnergyReward() > 0)
+                {
+                    ++CarrierKills;
+                    const float ExpectedSize = Rules.Monster.Size * FMath::Max(1.f, Rules.EnergyCarrierSizeMultiplier);
+                    TestEqual(TEXT("Energy carriers use the larger size"), Enemy->GetActorScale3D().Z, 2.1 * ExpectedSize);
+                }
+                Enemy->TakeDamage(TNumericLimits<float>::Max(), FDamageEvent(), nullptr, nullptr);
+            }
+            Mode->Tick(0.f);
         }
     }
+    while (!Mode->bBossWave);
+    if (Rules.Monster.Salvage > 0)
+    {
+        TestEqual(TEXT("Night has the configured number of energy carriers"),
+            CarrierKills, FMath::Clamp(Rules.NightlyEnergyCarriers, 0, NormalKills));
+    }
+    TestEqual(TEXT("Ordinary waves award only the carriers' energy"),
+        Mode->Salvage - StartingEnergy, CarrierKills * Rules.Monster.Salvage);
     const TArray<TObjectPtr<ADGSeaMonster>> Enemies = Mode->GetLivingEnemies().Array();
     TestEqual(TEXT("Boss wave contains only one enemy"), Enemies.Num(), 1);
     FVector WaterImpact;
@@ -79,6 +174,21 @@ bool FDGDayCycleTest::RunTest(const FString& Parameters)
             TestFalse(TEXT("Howling ends after calling reinforcements"), Enemy->IsHowling());
             TestEqual(TEXT("Howling adds ordinary monsters to the boss wave"), Mode->GetLivingEnemies().Num(),
                 1 + FMath::Min(Rules.BossHowlSummons, Rules.BossSummonLimit));
+            for (ADGSeaMonster* Minion : Mode->GetLivingEnemies().Array())
+            {
+                if (!Minion->IsBoss())
+                {
+                    TestEqual(TEXT("Howl summons cannot drop energy"), Minion->GetEnergyReward(), 0);
+                    TestEqual(TEXT("Howl summons have reduced health"), Minion->GetMaxHealth(),
+                        FMath::Max(1.f, Rules.Monster.Health * Rules.BossSummonHealthMultiplier));
+                    const int32 XP = Player->Progression->XP;
+                    const int32 Level = Player->Progression->Level;
+                    Minion->TakeDamage(Minion->GetMaxHealth(), FDamageEvent(), Player->GetController(), Player);
+                    TestEqual(TEXT("Howl summon kills award no XP"), Player->Progression->XP, XP);
+                    TestEqual(TEXT("Howl summon kills cannot cause a level up"), Player->Progression->Level, Level);
+                    break;
+                }
+            }
             Enemy->Tick(0.5f);
             TestTrue(TEXT("Boss holds its offshore position instead of approaching"),
                 FVector::Dist2D(Enemy->GetActorLocation(), InitialBossLocation) < 1.f);
@@ -201,6 +311,15 @@ bool FDGDayCycleTest::RunTest(const FString& Parameters)
     Mode->Interact(*Player);
     TestFalse(TEXT("Closing the workshop hides the cursor"), WorkshopController->bShowMouseCursor);
     TestFalse(TEXT("Closing the workshop restores look input"), WorkshopController->IsLookInputIgnored());
+    Player->SetActorLocation(DGInterior::BrightnessLever + FVector(-80.f, 0.f, DGInterior::Floor + 100.f));
+    TestTrue(TEXT("Brightness lever is accessible"), Mode->GetDayStation(*Player) == EDGDayStation::Brightness);
+    TestEqual(TEXT("Beacon starts at minimum"), Mode->GetBrightnessLevel(), 0);
+    const float InitialThreat = Mode->GetThreatMultiplier();
+    Mode->Interact(*Player);
+    TestTrue(TEXT("Raising the beacon increases enemy pressure"), Mode->GetThreatMultiplier() > InitialThreat);
+    Mode->Interact(*Player);
+    Mode->Interact(*Player);
+    TestEqual(TEXT("Lever can return to the minimum"), Mode->GetBrightnessLevel(), 0);
 
     if (Rules.bEnableWeatherTestConsole)
     {

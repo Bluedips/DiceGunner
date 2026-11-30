@@ -6,6 +6,7 @@
 #include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "DGCombat.h"
+#include "DGStory.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -243,7 +244,10 @@ void ADGDefender::ChooseSlot(int32 Slot)
     {
         if (Mode->IsDay())
         {
-            Mode->SelectWorkshopItem(*this, Slot);
+            if (!Mode->ChooseStoryOption(Slot))
+            {
+                Mode->SelectWorkshopItem(*this, Slot);
+            }
         }
         else
         {
@@ -254,7 +258,8 @@ void ADGDefender::ChooseSlot(int32 Slot)
 
 void ADGDefender::Restart()
 {
-    if (GetWorld()->GetAuthGameMode<ADGDefenseMode>()->bDefeated)
+    if (const ADGDefenseMode* Mode = GetWorld()->GetAuthGameMode<ADGDefenseMode>();
+        Mode && (Mode->bDefeated || Mode->GetStory().IsEndingFinished()))
     {
         UGameplayStatics::OpenLevel(this, FName(*UGameplayStatics::GetCurrentLevelName(this)));
     }

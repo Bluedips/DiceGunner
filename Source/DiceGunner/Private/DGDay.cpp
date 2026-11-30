@@ -2,6 +2,7 @@
 #include "DGWeather.h"
 
 #include "Camera/PlayerCameraManager.h"
+#include "Components/AudioComponent.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/LineBatchComponent.h"
@@ -45,6 +46,7 @@ void ADGDefenseMode::BuildInterior()
         {
             Material->SetVectorParameterValue(TEXT("Color"), Color);
         }
+        return Mesh;
     };
 
     const FLinearColor Wall(0.48f, 0.35f, 0.20f);
@@ -74,6 +76,10 @@ void ADGDefenseMode::BuildInterior()
     Place(Radio + FVector(0, 0, 101), FVector(75, 49, 30), FLinearColor(0.43f, 0.23f, 0.09f), MetalMaterial);
     Place(Radio + FVector(0, 23, 102), FVector(52, 6, 17), Slate, MetalMaterial);
     Place(Radio + FVector(-28, 0, 129), FVector(4, 4, 40), Slate, MetalMaterial);
+    Place(BrightnessLever + FVector(0, 0, 49), FVector(52, 64, 98), Slate, MetalMaterial);
+    BrightnessLeverHandle = Place(BrightnessLever + FVector(-12, 0, 112), FVector(9, 14, 45),
+        FLinearColor(0.85f, 0.29f, 0.08f), BeaconMaterial);
+    SetBrightnessLevel(0);
     if (GetDefault<UDGSettings>()->bEnableWeatherTestConsole)
     {
         Place(WeatherConsole + FVector(0, 0, 49), FVector(58, 58, 98), Slate, MetalMaterial);
@@ -149,11 +155,11 @@ void ADGDefenseMode::UpdateExteriorLighting() const
     }
     if (BeaconLamp)
     {
-        BeaconLamp->PointLightComponent->SetIntensity(bDay ? 2700.f : 15000.f);
+        BeaconLamp->PointLightComponent->SetIntensity(bDay ? 2700.f : 15000.f * (1.f + BrightnessLevel * 0.55f));
     }
     if (ShoreLight)
     {
-        ShoreLight->PointLightComponent->SetIntensity(bDay ? 0.f : 3600.f);
+        ShoreLight->PointLightComponent->SetIntensity(bDay ? 0.f : 3600.f * (1.f + BrightnessLevel * 0.55f));
     }
 }
 
@@ -165,6 +171,7 @@ const FDGNightWeather& ADGDefenseMode::GetWeatherForDay(int32 Day) const
 void ADGDefenseMode::TickNightWeather(float DeltaSeconds)
 {
     NightAge += DeltaSeconds;
+    TickSevenCollapse(DeltaSeconds);
     const FDGNightWeather& Weather = GetWeatherForDay(NightNumber);
     if (Weather.RainStreaks > 0)
     {
@@ -233,6 +240,12 @@ void ADGDefenseMode::UpdateRain(const FDGNightWeather& Weather)
 void ADGDefenseMode::StartDay()
 {
     bDay = true;
+    TickSevenCollapse(3.f);
+    if (NightAmbience)
+    {
+        NightAmbience->FadeOut(0.7f, 0.f);
+        NightAmbience = nullptr;
+    }
     if (RainLines)
     {
         RainLines->SetVisibility(false);
@@ -240,7 +253,6 @@ void ADGDefenseMode::StartDay()
     }
     SetWorkshopOpen(false);
     DayMessage = NightNumber > 0 ? TEXT("Boss wave cleared.") : FString();
-    Salvage += FMath::Max(0, GetDefault<UDGStorySettings>()->DailyEnergy);
     UpdateExteriorLighting();
     if (APlayerController* Controller = GetWorld()->GetFirstPlayerController())
     {
@@ -265,10 +277,12 @@ void ADGDefenseMode::StartNight()
     bBreak = true;
     bBossWave = false;
     ++NightNumber;
+    ResetNightlyEnergyCarriers();
     NightAge = 0.f;
     RainLastUpdate = -1.f;
     PhaseTime = FMath::Max(0.05f, GetDefault<UDGSettings>()->BreakTime);
     UpdateExteriorLighting();
+    NightAmbience = GetWeatherForDay(NightNumber).PlayAmbience(*this);
     if (APlayerController* Controller = GetWorld()->GetFirstPlayerController())
     {
         if (ADGDefender* Player = Cast<ADGDefender>(Controller->GetPawn()))
@@ -288,7 +302,7 @@ EDGDayStation ADGDefenseMode::GetDayStation(const ADGDefender& Player) const
     const FStationLocation Stations[] = {{EDGDayStation::Repair, RepairConsole},
         {EDGDayStation::Workshop, Workbench}, {EDGDayStation::Bed, Bed},
         {EDGDayStation::Communicator, Communicator}, {EDGDayStation::Radio, Radio},
-        {EDGDayStation::WeatherTest, WeatherConsole}};
+        {EDGDayStation::WeatherTest, WeatherConsole}, {EDGDayStation::Brightness, BrightnessLever}};
     const bool bWeatherConsoleEnabled = GetDefault<UDGSettings>()->bEnableWeatherTestConsole;
     EDGDayStation Closest = EDGDayStation::None;
     double ClosestDistance = FMath::Square(GetDefault<UDGSettings>()->InteractionRange);
@@ -359,7 +373,7 @@ void ADGDefenseMode::SetWorkshopOpen(bool bOpen)
 
 void ADGDefenseMode::Interact(ADGDefender& Player)
 {
-    if (!bDay || IsResting() || bDefeated)
+    if (!bDay || IsResting() || bDefeated || Story->IsEndingFinished())
     {
         return;
     }
@@ -370,6 +384,11 @@ void ADGDefenseMode::Interact(ADGDefender& Player)
     }
     const UDGSettings& Rules = *GetDefault<UDGSettings>();
     const EDGDayStation Station = GetDayStation(Player);
+    if (Story->IsEndingDay() && Station != EDGDayStation::Communicator)
+    {
+        DayMessage = TEXT("Check the communicator.");
+        return;
+    }
     if (Station != EDGDayStation::Workshop)
     {
         SetWorkshopOpen(false);
@@ -381,13 +400,16 @@ void ADGDefenseMode::Interact(ADGDefender& Player)
         {
             Story->AnswerCall();
         }
-        else
+        else if (Story->CanContactNeighbor())
         {
-            DayMessage = TEXT("No incoming call.");
+            Story->ContactNeighbor();
         }
         break;
     case EDGDayStation::Radio:
         Story->TuneRadio(GetWeatherForDay(GetDayNumber()).Forecast);
+        break;
+    case EDGDayStation::Brightness:
+        SetBrightnessLevel((BrightnessLevel + 1) % 3);
         break;
     case EDGDayStation::WeatherTest:
         WeatherOverride = (WeatherOverride + 1) % (FDGNightWeather::PresetCount + 1);
@@ -415,6 +437,11 @@ void ADGDefenseMode::Interact(ADGDefender& Player)
             DayMessage = TEXT("Answer the communicator before sleeping.");
             break;
         }
+        if (Story->IsFirstNeighborCallRequired())
+        {
+            DayMessage = TEXT("Wait for the neighboring lighthouse's call.");
+            break;
+        }
         if (APlayerController* Controller = Player.GetController<APlayerController>())
         {
             if (Controller->PlayerCameraManager)
@@ -428,6 +455,36 @@ void ADGDefenseMode::Interact(ADGDefender& Player)
         DayMessage = TEXT("Approach a station to interact.");
         break;
     }
+}
+
+void ADGDefenseMode::SetBrightnessLevel(int32 Level)
+{
+    BrightnessLevel = FMath::Clamp(Level, 0, 2);
+    if (BrightnessLeverHandle)
+    {
+        BrightnessLeverHandle->SetWorldRotation(FRotator(-38.f + BrightnessLevel * 38.f, 0, 0));
+    }
+}
+
+bool ADGDefenseMode::ChooseStoryOption(int32 Slot)
+{
+    if (!bDay)
+    {
+        return false;
+    }
+    if (Story->ChooseDoor(Slot))
+    {
+        return true;
+    }
+    if (!Story->ChooseSevenHelp(Slot))
+    {
+        return false;
+    }
+    if (Story->HasPromisedSevenHelp())
+    {
+        SetBrightnessLevel(FMath::Max(1, BrightnessLevel));
+    }
+    return true;
 }
 
 void ADGDefenseMode::SelectWorkshopItem(ADGDefender& Player, int32 Slot)

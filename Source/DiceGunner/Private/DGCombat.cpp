@@ -1,6 +1,7 @@
 #include "DGCombat.h"
 
 #include "Camera/CameraTypes.h"
+#include "Components/AudioComponent.h"
 #include "Engine/OverlapResult.h"
 #include "DGDefense.h"
 #include "DGProjectile.h"
@@ -11,11 +12,72 @@
 #include "GameFramework/Controller.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
+#include "Sound/SoundWaveProcedural.h"
 #include "TimerManager.h"
 
 namespace
 {
     constexpr int32 DiceSides = 6;
+
+    UAudioComponent* PlayWeaponCue(UDGWeapon& Weapon, float Duration, bool bDiceRoll)
+    {
+        UWorld* World = Weapon.GetWorld();
+        if (!World || !World->bAllowAudioPlayback || !World->GetAudioDevice().IsValid())
+        {
+            return nullptr;
+        }
+
+        constexpr int32 SampleRate = 24000;
+        const float DiceImpacts[] = {0.02f, 0.17f, 0.30f, 0.42f, 0.52f, 0.66f, 0.84f};
+        TArray<int16> Samples;
+        Samples.SetNumUninitialized(FMath::CeilToInt(Duration * SampleRate));
+        FRandomStream Noise(static_cast<int32>(FPlatformTime::Cycles()));
+        float Low = 0.f;
+        for (int32 Index = 0; Index < Samples.Num(); ++Index)
+        {
+            const float Time = static_cast<float>(Index) / SampleRate;
+            const float White = Noise.FRandRange(-1.f, 1.f);
+            Low += 0.16f * (White - Low);
+            float Signal = 0.f;
+            if (bDiceRoll)
+            {
+                for (int32 Hit = 0; Hit < UE_ARRAY_COUNT(DiceImpacts); ++Hit)
+                {
+                    const float Age = Time - Duration * DiceImpacts[Hit];
+                    if (Age >= 0.f && Age < 0.045f)
+                    {
+                        const float Attack = FMath::Min(1.f, Age * 3600.f);
+                        const float Ring = FMath::Sin(2.f * PI * (1150.f + 137.f * Hit) * Age);
+                        Signal += (0.18f * (White - Low) + 0.12f * Ring)
+                            * Attack * FMath::Exp(-Age * 115.f) * (1.f - 0.065f * Hit);
+                    }
+                }
+            }
+            else
+            {
+                const float Crack = (White - Low) * 0.68f * FMath::Exp(-Time * 84.f);
+                const float Body = (Low * 0.56f + 0.27f * FMath::Sin(2.f * PI * (98.f * Time - 145.f * Time * Time)))
+                    * FMath::Exp(-Time * 27.f);
+                Signal = (Crack + Body) * FMath::Min(1.f, Time * 5000.f);
+            }
+            const float Fade = FMath::Clamp((Duration - Time) * 160.f, 0.f, 1.f);
+            Samples[Index] = static_cast<int16>(32767.f * FMath::Clamp(Signal * Fade, -0.95f, 0.95f));
+        }
+
+        USoundWaveProcedural* Wave = NewObject<USoundWaveProcedural>(&Weapon);
+        Wave->SetSampleRate(SampleRate);
+        Wave->NumChannels = 1;
+        Wave->Duration = Duration;
+        Wave->QueueAudio(reinterpret_cast<const uint8*>(Samples.GetData()), Samples.Num() * sizeof(int16));
+        UAudioComponent* Playback = UGameplayStatics::SpawnSound2D(&Weapon, Wave, bDiceRoll ? 0.88f : 0.8f);
+        if (Playback)
+        {
+            FTimerHandle StopTimer;
+            World->GetTimerManager().SetTimer(StopTimer,
+                FTimerDelegate::CreateWeakLambda(Playback, [Playback]() { Playback->Stop(); }), Duration + 0.08f, false);
+        }
+        return Playback;
+    }
 }
 
 int32 UDGProgression::XPNeeded() const
@@ -393,6 +455,7 @@ bool UDGWeapon::FireRound(const TSharedPtr<FDGBurst>& Burst, int32 BurstIndex)
     const int32 RoundFace = LoadedRounds[0];
     const FDGDiceFace Face = Player->Progression->ResolveRound(RoundFace);
     LoadedRounds.RemoveAt(0, 1, EAllowShrinking::No);
+    PlayWeaponCue(*this, 0.16f, false);
     if (BurstIndex <= 0)
     {
         const float CycleScale = FMath::Max(0.35f, 1.f - NodeValue(EDGWeaponNode::FireRate) - Face.CycleReduction);
@@ -573,13 +636,19 @@ void UDGWeapon::Reload()
     }
     StopBurst();
     const float ReloadScale = FMath::Max(0.25f, 1.f - NodeValue(EDGWeaponNode::Reload));
-    GetWorld()->GetTimerManager().SetTimer(ReloadTimer, this, &UDGWeapon::LoadMagazine,
-        FMath::Max(0.05f, Rules.ReloadTime * ReloadScale), false);
+    const float Duration = FMath::Max(0.05f, Rules.ReloadTime * ReloadScale);
+    GetWorld()->GetTimerManager().SetTimer(ReloadTimer, this, &UDGWeapon::LoadMagazine, Duration, false);
+    ReloadAudio = PlayWeaponCue(*this, Duration, true);
 }
 
 void UDGWeapon::Stop()
 {
     GetWorld()->GetTimerManager().ClearTimer(ReloadTimer);
+    if (UAudioComponent* Playback = ReloadAudio.Get())
+    {
+        Playback->Stop();
+    }
+    ReloadAudio.Reset();
     EndFire();
     StopBurst();
 }

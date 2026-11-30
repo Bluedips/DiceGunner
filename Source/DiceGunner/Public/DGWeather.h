@@ -2,6 +2,8 @@
 
 #include "CoreMinimal.h"
 
+class UAudioComponent;
+
 struct FDGNightWeather
 {
     static constexpr int32 PresetCount = 5;
@@ -17,7 +19,11 @@ struct FDGNightWeather
     float Wind;
     bool bStars;
     bool bLightning;
+    float SurfAudio;
+    float WindAudio;
+    float RainAudio;
 
     static const FDGNightWeather& ForDay(int32 Day);
     float Lightning(float NightAge) const;
+    UAudioComponent* PlayAmbience(UObject& WorldContext) const;
 };

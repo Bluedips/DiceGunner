@@ -41,7 +41,7 @@ bool FDGFirstDayStoryTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Starts inside on day one"), Mode->IsDay() && Mode->GetDayNumber() == 1
         && Player->GetActorLocation().Z < DGDeck::SeaHeight);
     TestTrue(TEXT("Communicator rings on the first day"), Story.IsRinging());
-    TestEqual(TEXT("Lighthouse generated daytime energy"), Mode->Salvage, GetDefault<UDGStorySettings>()->DailyEnergy);
+    TestEqual(TEXT("Lighthouse starts without energy before any kills"), Mode->Salvage, 0);
     const FVector SleepPosition = DGInterior::Bed + FVector(135.f, 0.f, DGInterior::Floor + 100.f);
     Player->SetActorLocation(SleepPosition);
     Mode->Interact(*Player);
@@ -78,11 +78,43 @@ bool FDGFirstDayStoryTest::RunTest(const FString& Parameters)
                 ActiveMode->Interact(*ActivePlayer);
             }
             TestFalse(TEXT("Completing the call clears the first briefing requirement"), CurrentStory.IsFirstBriefingRequired());
+            TestFalse(TEXT("Neighbor call starts after a delay"), CurrentStory.IsRinging());
+            TestFalse(TEXT("Outbound calls wait for the introduction"), CurrentStory.CanContactNeighbor());
+        }
+    }, 0.4f));
+    ADD_LATENT_AUTOMATION_COMMAND(FDelayedFunctionLatentCommand([this, ActiveMode, ActivePlayer, SleepPosition]()
+    {
+        if (ActiveMode.IsValid() && ActivePlayer.IsValid())
+        {
+            UDGStory& CurrentStory = ActiveMode->GetStory();
+            ActivePlayer->SetActorLocation(DGInterior::Spawn);
+            TestTrue(TEXT("Lighthouse seven calls after the briefing"), CurrentStory.IsRinging());
+            ActiveMode->Interact(*ActivePlayer);
+            ActiveMode->Interact(*ActivePlayer);
+            if (TestTrue(TEXT("Answering opens the neighboring call"), CurrentStory.IsOpen()))
+            {
+                TestEqual(TEXT("The incoming caller is lighthouse seven"), CurrentStory.GetLine().Speaker, FString(TEXT("7호 등대")));
+            }
+            while (CurrentStory.IsOpen())
+            {
+                ActiveMode->Interact(*ActivePlayer);
+            }
+            ActiveMode->Interact(*ActivePlayer);
+            ActiveMode->Interact(*ActivePlayer);
+            ActiveMode->Interact(*ActivePlayer);
+            if (TestTrue(TEXT("The next contact opens"), CurrentStory.IsOpen()))
+            {
+                TestEqual(TEXT("The outbound contact reaches lighthouse nine"), CurrentStory.GetLine().Speaker, FString(TEXT("9호 등대")));
+            }
+            while (CurrentStory.IsOpen())
+            {
+                ActiveMode->Interact(*ActivePlayer);
+            }
             ActivePlayer->SetActorLocation(SleepPosition);
             ActiveMode->Interact(*ActivePlayer);
             TestTrue(TEXT("Bed can now start the first night"), ActiveMode->IsResting());
         }
-    }, 0.4f));
+    }, GetDefault<UDGStorySettings>()->NeighborIntroDelay + 0.25f));
     ADD_LATENT_AUTOMATION_COMMAND(FDelayedFunctionLatentCommand([this, ActiveMode, ActivePlayer]()
     {
         if (ActiveMode.IsValid() && ActivePlayer.IsValid())

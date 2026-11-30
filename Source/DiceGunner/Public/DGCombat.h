@@ -9,6 +9,7 @@ struct FDGDiceFace;
 struct FDGShot;
 struct FDGBurst;
 class ADGProjectile;
+class UAudioComponent;
 enum class EDGWeaponFamily : uint8;
 
 UCLASS(ClassGroup=(DiceGunner), meta=(BlueprintSpawnableComponent))
@@ -78,6 +79,7 @@ private:
     void StopBurst();
     void RestoreRound(const FDGShot& Shot);
     void LoadMagazine();
+    TWeakObjectPtr<UAudioComponent> ReloadAudio;
     TArray<int32> LoadedRounds;
     int32 MagazineCapacity = 0;
     FTimerHandle ReloadTimer;

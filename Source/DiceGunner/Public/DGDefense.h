@@ -21,14 +21,18 @@ class ASkyLight;
 class AStaticMeshActor;
 class AExponentialHeightFog;
 class APointLight;
+class UAudioComponent;
 class ULineBatchComponent;
+class UInstancedStaticMeshComponent;
+class UTextRenderComponent;
 class UDGStory;
 class SWidget;
 
-enum class EDGDayStation : uint8 { None, Repair, Workshop, Bed, Communicator, Radio, WeatherTest };
+enum class EDGDayStation : uint8 { None, Repair, Workshop, Bed, Communicator, Radio, WeatherTest, Brightness };
 
 namespace DGDeck
 {
+    constexpr int32 LighthouseNumber = 8;
     constexpr float InnerRadius = 340.f;
     constexpr float OuterRadius = 620.f;
     constexpr float WalkRadius = 480.f;
@@ -47,6 +51,7 @@ namespace DGInterior
     inline const FVector Communicator(-115.f, -252.f, 0.f);
     inline const FVector Radio(-257.f, -85.f, 0.f);
     inline const FVector WeatherConsole(-30.f, -268.f, 0.f);
+    inline const FVector BrightnessLever(296.f, 0.f, 0.f);
 }
 
 UCLASS()
@@ -98,6 +103,7 @@ public:
     void Initialize(const FDGEnemyStats& InStats, bool bIsBoss, FVector InLighthouse);
     bool IsBoss() const { return bBoss; }
     float GetHealth() const { return Health; }
+    int32 GetEnergyReward() const { return Stats.Salvage; }
     float GetMaxHealth() const { return FMath::Max(1.f, Stats.Health); }
     float GetBombPower() const { return BombPower; }
     void ApplyRoundStatus(float Bomb, float Slow);
@@ -203,6 +209,9 @@ public:
     int32 GetWorkshopPage() const { return WorkshopPage; }
     void BrowseWorkshop(const ADGDefender& Player, int32 Direction);
     void Interact(ADGDefender& Player);
+    bool ChooseStoryOption(int32 Slot);
+    int32 GetBrightnessLevel() const { return BrightnessLevel; }
+    float GetThreatMultiplier() const;
     void SelectWorkshopItem(ADGDefender& Player, int32 Slot);
     int32 LivingEnemies() const { return Enemies.Num(); }
     const TSet<TObjectPtr<ADGSeaMonster>>& GetLivingEnemies() const { return Enemies; }
@@ -210,9 +219,15 @@ public:
 private:
     void StartWave();
     void SpawnMonster();
-    bool SpawnMonster(bool bBoss);
+    bool SpawnMonster(const FDGEnemyStats& Stats, bool bBoss);
+    int32 NormalWaveSize(int32 WaveNumber) const;
+    void ResetNightlyEnergyCarriers();
+    void ResolveSevenAtBossWave();
+    void TickSevenCollapse(float DeltaSeconds);
+    void SetBrightnessLevel(int32 Level);
     void BuildArena();
     void BuildDistantLighthouses();
+    void AddLighthouseNumber(AActor& Display, const FVector& Offset, int32 Number);
     APointLight* SpawnLighthouseLight(const FVector& Offset, bool bLantern);
     void BuildLighthouseExterior(TFunctionRef<void(UStaticMesh*, FVector, FVector, float, FLinearColor,
         bool, bool, UMaterialInterface*)> Place) const;
@@ -223,7 +238,9 @@ private:
     void TickNightWeather(float DeltaSeconds);
     void UpdateRain(const struct FDGNightWeather& Weather);
     float NightAge = 0.f;
+    UPROPERTY() TObjectPtr<UAudioComponent> NightAmbience;
     int32 WeatherOverride = 0;
+    int32 BrightnessLevel = 0;
     UPROPERTY() TObjectPtr<ULineBatchComponent> RainLines;
     float RainLastUpdate = -1.f;
     bool Spend(int32 Cost);
@@ -236,6 +253,8 @@ private:
     FTimerHandle RestTimer;
     float SpawnTime = 0.f;
     bool bBossPending = false;
+    int32 RemainingNormalSpawns = 0;
+    int32 RemainingEnergyCarriers = 0;
     UPROPERTY() TSet<TObjectPtr<ADGSeaMonster>> Enemies;
     UPROPERTY() TObjectPtr<UStaticMesh> ArenaCube;
     UPROPERTY() TObjectPtr<UStaticMesh> ArenaCylinder;
@@ -253,6 +272,17 @@ private:
     UPROPERTY() TObjectPtr<APointLight> BeaconLamp;
     UPROPERTY() TObjectPtr<AActor> DistantLighthouses;
     UPROPERTY() TArray<TObjectPtr<APointLight>> DistantLighthouseLights;
+    struct FSevenPart
+    {
+        UInstancedStaticMeshComponent* Component;
+        int32 Instance;
+        FTransform Original;
+    };
+    TArray<FSevenPart> SevenExteriorInstances;
+    TArray<TWeakObjectPtr<APointLight>> SevenLights;
+    TArray<TWeakObjectPtr<UTextRenderComponent>> SevenLabels;
+    float SevenCollapseElapsed = -1.f;
+    UPROPERTY() TObjectPtr<UStaticMeshComponent> BrightnessLeverHandle;
     UPROPERTY() TObjectPtr<APointLight> ShoreLight;
     UPROPERTY() TObjectPtr<UMaterialInterface> NightSkyMaterial;
     UPROPERTY() TObjectPtr<AStaticMeshActor> NightSkyDome;

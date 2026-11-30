@@ -7,6 +7,7 @@
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/TextRenderComponent.h"
 #include "DGCombat.h"
 #include "DGStory.h"
 #include "Engine/DirectionalLight.h"
@@ -124,25 +125,127 @@ void ADGDefenseMode::StartWave()
     bBreak = false;
     bBossWave = Wave % FMath::Max(1, Rules.BossEvery) == 0;
     bBossPending = bBossWave;
-    PendingEnemies = bBossWave ? 1 : FMath::Max(1, Rules.FirstWaveEnemies + (Wave - 1) * Rules.EnemiesPerWave);
+    if (bBossWave)
+    {
+        ResolveSevenAtBossWave();
+    }
+    PendingEnemies = bBossWave ? 1 : NormalWaveSize(Wave);
     SpawnTime = 0.f;
+}
+
+int32 ADGDefenseMode::NormalWaveSize(int32 WaveNumber) const
+{
+    const UDGSettings& Rules = *GetDefault<UDGSettings>();
+    const int32 Base = FMath::Max(1, Rules.FirstWaveEnemies + (WaveNumber - 1) * Rules.EnemiesPerWave);
+    return FMath::Max(1, FMath::CeilToInt(Base * GetThreatMultiplier()));
+}
+
+float ADGDefenseMode::GetThreatMultiplier() const
+{
+    const UDGSettings& Rules = *GetDefault<UDGSettings>();
+    const bool bAfterCollapseNight = Story->IsSevenLost() && (NightNumber > 5 || bDay);
+    const float Base = bAfterCollapseNight ? FMath::Max(1.f, Rules.LostSevenThreatMultiplier) : 1.f;
+    return Base * (1.f + BrightnessLevel * FMath::Max(0.f, Rules.BrightnessThreatPerStep));
+}
+
+void ADGDefenseMode::ResolveSevenAtBossWave()
+{
+    if (NightNumber != 5 || Story->IsSevenLost() || (Story->HasPromisedSevenHelp() && BrightnessLevel > 0))
+    {
+        return;
+    }
+    Story->MarkSevenLost();
+    SevenCollapseElapsed = 0.f;
+    for (const TWeakObjectPtr<APointLight>& Light : SevenLights)
+    {
+        if (APointLight* Lamp = Light.Get())
+        {
+            DistantLighthouseLights.Remove(Lamp);
+            Lamp->Destroy();
+        }
+    }
+    for (const TWeakObjectPtr<UTextRenderComponent>& Label : SevenLabels)
+    {
+        if (UTextRenderComponent* Number = Label.Get())
+        {
+            Number->SetVisibility(false);
+        }
+    }
+}
+
+void ADGDefenseMode::TickSevenCollapse(float DeltaSeconds)
+{
+    if (SevenCollapseElapsed < 0.f)
+    {
+        return;
+    }
+    SevenCollapseElapsed += DeltaSeconds;
+    const float Alpha = FMath::SmoothStep(0.f, 2.4f, SevenCollapseElapsed);
+    TSet<UInstancedStaticMeshComponent*> Changed;
+    for (const FSevenPart& Part : SevenExteriorInstances)
+    {
+        FTransform Pose = Part.Original;
+        Pose.AddToTranslation(FVector(Alpha * Part.Original.GetLocation().Z * 0.4f, 0, -Alpha * 2200.f));
+        Pose.ConcatenateRotation(FQuat(FVector::RightVector, Alpha * 0.4f));
+        Part.Component->UpdateInstanceTransform(Part.Instance, Pose, false, false, true);
+        Changed.Add(Part.Component);
+    }
+    for (UInstancedStaticMeshComponent* Component : Changed)
+    {
+        Component->MarkRenderStateDirty();
+    }
+    if (Alpha >= 1.f)
+    {
+        SevenCollapseElapsed = -1.f;
+    }
+}
+
+void ADGDefenseMode::ResetNightlyEnergyCarriers()
+{
+    const UDGSettings& Rules = *GetDefault<UDGSettings>();
+    RemainingNormalSpawns = 0;
+    for (int32 Offset = 1; Offset < Rules.BossEvery; ++Offset)
+    {
+        RemainingNormalSpawns += NormalWaveSize(Wave + Offset);
+    }
+    const bool bSupportingSeven = NightNumber == 5 && BrightnessLevel > 0 && Story->HasPromisedSevenHelp();
+    const int32 Budget = FMath::Max(0, Rules.NightlyEnergyCarriers)
+        + BrightnessLevel * FMath::Max(0, Rules.EnergyCarriersPerBrightnessStep)
+        + (bSupportingSeven ? FMath::Max(0, Rules.SevenSupportEnergyCarriers) : 0);
+    RemainingEnergyCarriers = FMath::Min(Budget, RemainingNormalSpawns);
 }
 
 void ADGDefenseMode::SpawnMonster()
 {
-    if (SpawnMonster(bBossPending))
+    const UDGSettings& Rules = *GetDefault<UDGSettings>();
+    const bool bEnergyCarrier = !bBossPending && RemainingEnergyCarriers > 0 && RemainingNormalSpawns > 0
+        && FMath::RandRange(1, RemainingNormalSpawns) <= RemainingEnergyCarriers;
+    FDGEnemyStats Stats = bBossPending ? Rules.Boss : Rules.Monster;
+    if (!bBossPending && !bEnergyCarrier)
     {
+        Stats.Salvage = 0;
+    }
+    if (bEnergyCarrier)
+    {
+        Stats.Size *= FMath::Max(1.f, Rules.EnergyCarrierSizeMultiplier);
+    }
+    if (SpawnMonster(Stats, bBossPending))
+    {
+        if (!bBossPending)
+        {
+            RemainingNormalSpawns = FMath::Max(0, RemainingNormalSpawns - 1);
+            RemainingEnergyCarriers -= bEnergyCarrier ? 1 : 0;
+        }
         --PendingEnemies;
         bBossPending = false;
     }
-    SpawnTime = FMath::Max(0.05f, GetDefault<UDGSettings>()->SpawnInterval);
+    SpawnTime = FMath::Max(0.05f, Rules.SpawnInterval);
 }
 
-bool ADGDefenseMode::SpawnMonster(bool bBoss)
+bool ADGDefenseMode::SpawnMonster(const FDGEnemyStats& Stats, bool bBoss)
 {
     const UDGSettings& Rules = *GetDefault<UDGSettings>();
     const float Angle = FMath::FRandRange(-PI, PI);
-    const FDGEnemyStats& Stats = bBoss ? Rules.Boss : Rules.Monster;
     const float SpawnRadius = FMath::Max(Rules.GetEnemyAttackRadius() + 500.f, Rules.EnemySpawnRadius);
     const FVector Spawn = FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0) * SpawnRadius
         + FVector::UpVector * (DGDeck::SeaHeight + 52.f * Stats.Size);
@@ -167,10 +270,16 @@ void ADGDefenseMode::SummonBossMinions()
     {
         MinionsAlive += IsValid(Enemy) && !Enemy->IsBoss();
     }
-    const int32 Count = FMath::Min(Rules.BossHowlSummons, Rules.BossSummonLimit - MinionsAlive);
+    const float Threat = GetThreatMultiplier();
+    const int32 Count = FMath::Min(FMath::CeilToInt(Rules.BossHowlSummons * Threat),
+        FMath::CeilToInt(Rules.BossSummonLimit * Threat) - MinionsAlive);
+    FDGEnemyStats Stats = Rules.Monster;
+    Stats.Health *= FMath::Clamp(Rules.BossSummonHealthMultiplier, 0.01f, 1.f);
+    Stats.XP = 0;
+    Stats.Salvage = 0;
     for (int32 Index = 0; Index < Count; ++Index)
     {
-        SpawnMonster(false);
+        SpawnMonster(Stats, false);
     }
 }
 
@@ -191,9 +300,9 @@ void ADGDefenseMode::MonsterDefeated(ADGSeaMonster* Monster, int32 XP, int32 Rew
         }
         Enemies.Reset();
     }
-    if (ADGDefender* Player = Killer ? Cast<ADGDefender>(Killer->GetPawn()) : nullptr)
+    Salvage += FMath::Max(0, Reward);
+    if (ADGDefender* Player = Killer && XP > 0 ? Cast<ADGDefender>(Killer->GetPawn()) : nullptr)
     {
-        Salvage += FMath::Max(0, Reward);
         Player->Progression->GainXP(XP);
     }
 }
@@ -267,8 +376,17 @@ void ADGDefenseMode::BuildDistantLighthouses()
         {
             for (const float Side : {-1.f, 1.f})
             {
-                Group->Component->AddInstance(FTransform(FRotator(0, Yaw, 0),
-                    Position + FVector(0, Index * Spacing * Side, 0), Dimensions / 100.f));
+                if (Side < 0.f && Index > DGDeck::LighthouseNumber)
+                {
+                    continue;
+                }
+                const FTransform Transform(FRotator(0, Yaw, 0),
+                    Position + FVector(0, Index * Spacing * Side, 0), Dimensions / 100.f);
+                const int32 InstanceIndex = Group->Component->AddInstance(Transform);
+                if (Index == 1 && Side < 0.f && InstanceIndex != INDEX_NONE)
+                {
+                    SevenExteriorInstances.Add({Group->Component, InstanceIndex, Transform});
+                }
             }
         }
     });
@@ -284,9 +402,54 @@ void ADGDefenseMode::BuildDistantLighthouses()
     {
         for (const float Side : {-1.f, 1.f})
         {
+            if (Side < 0.f && Index > DGDeck::LighthouseNumber)
+            {
+                continue;
+            }
             const FVector Offset(0, Index * Spacing * Side, 0);
-            DistantLighthouseLights.Add(SpawnLighthouseLight(Offset, true));
-            DistantLighthouseLights.Add(SpawnLighthouseLight(Offset, false));
+            const int32 Number = DGDeck::LighthouseNumber + Index * (Side < 0.f ? -1 : 1);
+            AddLighthouseNumber(*DistantLighthouses, Offset, Number);
+            for (const bool bLantern : {true, false})
+            {
+                APointLight* Lamp = SpawnLighthouseLight(Offset, bLantern);
+                DistantLighthouseLights.Add(Lamp);
+                if (Number == 7)
+                {
+                    SevenLights.Add(Lamp);
+                }
+            }
+        }
+    }
+}
+
+void ADGDefenseMode::AddLighthouseNumber(AActor& Display, const FVector& Offset, int32 Number)
+{
+    for (const float Side : {-1.f, 1.f})
+    {
+        UTextRenderComponent* Label = NewObject<UTextRenderComponent>(&Display);
+        Label->SetMobility(EComponentMobility::Movable);
+        Label->SetText(FText::AsNumber(Number));
+        Label->SetHorizontalAlignment(EHTA_Center);
+        Label->SetVerticalAlignment(EVRTA_TextCenter);
+        Label->SetWorldSize(165.f);
+        Label->SetTextRenderColor(FColor(36, 33, 30));
+        Label->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Label->SetCastShadow(false);
+        if (USceneComponent* Root = Display.GetRootComponent())
+        {
+            Label->SetupAttachment(Root);
+        }
+        else
+        {
+            Display.SetRootComponent(Label);
+        }
+        Display.AddInstanceComponent(Label);
+        Label->RegisterComponent();
+        Label->SetWorldLocationAndRotation(Offset + FVector(Side * 335.f, 0, 690.f),
+            FRotator(0, Side < 0.f ? 180.f : 0.f, 0));
+        if (Number == 7)
+        {
+            SevenLabels.Add(Label);
         }
     }
 }
@@ -413,6 +576,10 @@ void ADGDefenseMode::BuildArena()
     });
     BeaconLamp = SpawnLighthouseLight(FVector::ZeroVector, true);
     ShoreLight = SpawnLighthouseLight(FVector::ZeroVector, false);
+    if (AActor* NumberDisplay = World->SpawnActor<AActor>())
+    {
+        AddLighthouseNumber(*NumberDisplay, FVector::ZeroVector, DGDeck::LighthouseNumber);
+    }
 }
 
 void ADGDefenseMode::BuildLighthouseExterior(TFunctionRef<void(UStaticMesh*, FVector, FVector, float,
