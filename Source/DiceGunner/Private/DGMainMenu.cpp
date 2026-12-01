@@ -10,6 +10,7 @@
 #include "Fonts/CompositeFont.h"
 #include "GameFramework/GameUserSettings.h"
 #include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
@@ -22,12 +23,46 @@
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/SBoxPanel.h"
+#include "Widgets/SCompoundWidget.h"
 #include "Widgets/SOverlay.h"
 #include "Widgets/Text/STextBlock.h"
 
 namespace
 {
     constexpr const TCHAR* SettingsSection = TEXT("DiceGunner.PlayerSettings");
+
+    class SDGPauseMenu : public SCompoundWidget
+    {
+    public:
+        SLATE_BEGIN_ARGS(SDGPauseMenu) {}
+            SLATE_DEFAULT_SLOT(FArguments, Content)
+            SLATE_EVENT(FSimpleDelegate, OnEscape)
+        SLATE_END_ARGS()
+
+        void Construct(const FArguments& Args)
+        {
+            OnEscape = Args._OnEscape;
+            ChildSlot[Args._Content.Widget];
+        }
+
+        virtual bool SupportsKeyboardFocus() const override { return true; }
+
+        virtual FReply OnPreviewKeyDown(const FGeometry&, const FKeyEvent& Event) override
+        {
+            if (Event.GetKey() == EKeys::Escape)
+            {
+                if (!Event.IsRepeat())
+                {
+                    OnEscape.ExecuteIfBound();
+                }
+                return FReply::Handled();
+            }
+            return FReply::Unhandled();
+        }
+
+    private:
+        FSimpleDelegate OnEscape;
+    };
 
     FSlateFontInfo MenuFont(float Size)
     {
@@ -107,6 +142,54 @@ bool ADGDefenseMode::OpenMainMenu()
     return true;
 }
 
+void ADGDefenseMode::TogglePauseMenu()
+{
+    if (bPauseMenuOpen)
+    {
+        ClosePauseMenu();
+        return;
+    }
+    APlayerController* Controller = GetWorld()->GetFirstPlayerController();
+    if (bMainMenuOpen || !Controller || !GetWorld()->GetGameViewport())
+    {
+        return;
+    }
+    bPausedByMenu = !UGameplayStatics::IsGamePaused(this);
+    if (bPausedByMenu && !UGameplayStatics::SetGamePaused(this, true))
+    {
+        bPausedByMenu = false;
+        return;
+    }
+    bCursorBeforePause = Controller->bShowMouseCursor;
+    bPauseMenuOpen = true;
+    ShowMenuPage(EMenuPage::Pause);
+}
+
+void ADGDefenseMode::ClosePauseMenu()
+{
+    SaveMenuSettings();
+    CloseMainMenu();
+    if (bPausedByMenu)
+    {
+        UGameplayStatics::SetGamePaused(this, false);
+    }
+    bPausedByMenu = false;
+    if (APlayerController* Controller = GetWorld()->GetFirstPlayerController())
+    {
+        Controller->bShowMouseCursor = bCursorBeforePause;
+        if (bCursorBeforePause)
+        {
+            FInputModeGameAndUI InputMode;
+            InputMode.SetHideCursorDuringCapture(false);
+            Controller->SetInputMode(InputMode);
+        }
+        else
+        {
+            Controller->SetInputMode(FInputModeGameOnly());
+        }
+    }
+}
+
 void ADGDefenseMode::ShowMenuPage(EMenuPage Page)
 {
     UGameViewportClient* Viewport = GetWorld()->GetGameViewport();
@@ -127,12 +210,20 @@ void ADGDefenseMode::ShowMenuPage(EMenuPage Page)
     const FLinearColor Ivory(0.95f, 0.96f, 0.96f);
     const FLinearColor Gold(0.98f, 0.70f, 0.32f);
     const TWeakObjectPtr<ADGDefenseMode> Self(this);
+    FText Heading;
+    switch (Page)
+    {
+    case EMenuPage::Main: Heading = FText::FromString(TEXT("DICE GUNNER")); break;
+    case EMenuPage::Settings: Heading = Text(TEXT("설정"), TEXT("Settings")); break;
+    case EMenuPage::Multiplayer: Heading = Text(TEXT("멀티플레이"), TEXT("Multiplayer")); break;
+    case EMenuPage::Pause: Heading = Text(TEXT("일시정지"), TEXT("Paused")); break;
+    case EMenuPage::ConfirmTitle: Heading = Text(TEXT("메인 화면으로"), TEXT("Return to Main Menu")); break;
+    }
     const TSharedRef<SVerticalBox> Items = SNew(SVerticalBox);
     Items->AddSlot().AutoHeight().Padding(0.f, 0.f, 0.f, 23.f)
     [
         SNew(STextBlock)
-        .Text(Page == EMenuPage::Main ? FText::FromString(TEXT("DICE GUNNER"))
-            : Page == EMenuPage::Settings ? Text(TEXT("설정"), TEXT("Settings")) : Text(TEXT("멀티플레이"), TEXT("Multiplayer")))
+        .Text(Heading)
         .Font(MenuFont(Page == EMenuPage::Main ? 39.f : 30.f)).ColorAndOpacity(Gold)
     ];
     const auto AddButton = [&](FText Label, TFunction<void(ADGDefenseMode&)> Action)
@@ -174,6 +265,26 @@ void ADGDefenseMode::ShowMenuPage(EMenuPage Page)
 
     switch (Page)
     {
+    case EMenuPage::Pause:
+        AddButton(Text(TEXT("계속하기"), TEXT("Resume")), [](ADGDefenseMode& Mode) { Mode.ClosePauseMenu(); });
+        AddButton(Text(TEXT("설정"), TEXT("Settings")), [](ADGDefenseMode& Mode) { Mode.ShowMenuPage(EMenuPage::Settings); });
+        AddButton(Text(TEXT("메인 화면으로"), TEXT("Return to Main Menu")),
+            [](ADGDefenseMode& Mode) { Mode.ShowMenuPage(EMenuPage::ConfirmTitle); });
+        break;
+    case EMenuPage::ConfirmTitle:
+        Items->AddSlot().AutoHeight().Padding(0.f, 0.f, 0.f, 18.f)
+        [
+            SNew(STextBlock).Text(Text(TEXT("현재 스토리 진행 상황이 초기화됩니다."),
+                TEXT("Your current story progress will be lost.")))
+            .Font(MenuFont(16.f)).ColorAndOpacity(Ivory).AutoWrapText(true)
+        ];
+        AddButton(Text(TEXT("메인 화면으로"), TEXT("Return to Main Menu")), [](ADGDefenseMode& Mode)
+        {
+            const FName Level(*UGameplayStatics::GetCurrentLevelName(&Mode));
+            Mode.ClosePauseMenu();
+            UGameplayStatics::OpenLevel(&Mode, Level);
+        });
+        break;
     case EMenuPage::Main:
         AddButton(Text(TEXT("스토리 모드"), TEXT("Story Mode")), [](ADGDefenseMode& Mode) { Mode.StartStoryFromMenu(); });
         AddButton(Text(TEXT("멀티플레이"), TEXT("Multiplayer")), [](ADGDefenseMode& Mode) { Mode.ShowMenuPage(EMenuPage::Multiplayer); });
@@ -226,17 +337,25 @@ void ADGDefenseMode::ShowMenuPage(EMenuPage Page)
         }
         break;
     }
-    if (Page != EMenuPage::Main)
+    if (Page != EMenuPage::Main && Page != EMenuPage::Pause)
     {
         AddButton(Text(TEXT("뒤로"), TEXT("Back")), [](ADGDefenseMode& Mode)
         {
             Mode.SaveMenuSettings();
-            Mode.ShowMenuPage(EMenuPage::Main);
+            Mode.ShowMenuPage(Mode.bPauseMenuOpen ? EMenuPage::Pause : EMenuPage::Main);
         });
     }
 
-    MainMenuWidget = SNew(SOverlay)
-        + SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Center).Padding(56.f, 20.f)
+    const TSharedRef<SOverlay> Overlay = SNew(SOverlay);
+    if (bPauseMenuOpen)
+    {
+        Overlay->AddSlot()
+        [
+            SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush(TEXT("WhiteBrush")))
+            .BorderBackgroundColor(FLinearColor(0.01f, 0.02f, 0.035f, 0.58f))
+        ];
+    }
+    Overlay->AddSlot().HAlign(bPauseMenuOpen ? HAlign_Center : HAlign_Left).VAlign(VAlign_Center).Padding(56.f, 20.f)
         [
             SNew(SBox).WidthOverride(390.f).MaxDesiredHeight(550.f)
             [
@@ -248,8 +367,22 @@ void ADGDefenseMode::ShowMenuPage(EMenuPage Page)
                 ]
             ]
         ];
+    if (bPauseMenuOpen)
+    {
+        MainMenuWidget = SNew(SDGPauseMenu)
+            .OnEscape(FSimpleDelegate::CreateUObject(this, &ADGDefenseMode::ClosePauseMenu))
+            [Overlay];
+    }
+    else
+    {
+        MainMenuWidget = Overlay;
+    }
     Viewport->AddViewportWidgetContent(MainMenuWidget.ToSharedRef(), 100);
     FInputModeUIOnly InputMode;
+    if (bPauseMenuOpen)
+    {
+        InputMode.SetWidgetToFocus(MainMenuWidget);
+    }
     Controller->bShowMouseCursor = true;
     Controller->SetInputMode(InputMode);
 }
@@ -286,6 +419,7 @@ void ADGDefenseMode::CloseMainMenu()
         MainMenuWidget.Reset();
     }
     bMainMenuOpen = false;
+    bPauseMenuOpen = false;
 }
 
 void ADGDefenseMode::EndPlay(const EEndPlayReason::Type EndPlayReason)

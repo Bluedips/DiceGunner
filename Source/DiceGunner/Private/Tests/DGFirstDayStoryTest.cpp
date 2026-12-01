@@ -9,6 +9,7 @@
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -60,6 +61,21 @@ bool FDGFirstDayStoryTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Starts inside on day one"), Mode->IsDay() && Mode->GetDayNumber() == 1
         && Player->GetActorLocation().Z < DGDeck::SeaHeight);
     TestTrue(TEXT("Communicator rings on the first day"), Story.IsRinging());
+    if (Player->GetWorld()->GetGameViewport())
+    {
+        Mode->TogglePauseMenu();
+        TestTrue(TEXT("Pause menu freezes the world"), Mode->bPauseMenuOpen && UGameplayStatics::IsGamePaused(Mode));
+        Mode->ShowMenuPage(ADGDefenseMode::EMenuPage::Settings);
+        TestTrue(TEXT("Settings keeps the world paused"), Mode->MainMenuWidget.IsValid() && UGameplayStatics::IsGamePaused(Mode));
+        Mode->TogglePauseMenu();
+        TestFalse(TEXT("Resuming clears the menu pause"), Mode->bPauseMenuOpen || UGameplayStatics::IsGamePaused(Mode));
+
+        UGameplayStatics::SetGamePaused(Mode, true);
+        Mode->TogglePauseMenu();
+        Mode->TogglePauseMenu();
+        TestTrue(TEXT("Resuming preserves an existing pause"), UGameplayStatics::IsGamePaused(Mode));
+        UGameplayStatics::SetGamePaused(Mode, false);
+    }
     TestEqual(TEXT("Lighthouse starts without energy before any kills"), Mode->Salvage, 0);
     const FVector SleepPosition = DGInterior::Bed + FVector(135.f, 0.f, DGInterior::Floor + 100.f);
     Player->SetActorLocation(SleepPosition);

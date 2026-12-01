@@ -549,8 +549,11 @@ void ADGDefenseMode::BuildArena()
     ExteriorSun = World->SpawnActor<ADirectionalLight>(FVector(0, 0, 2600), FRotator(-39, -42, 0));
     if (ExteriorSun)
     {
-        ExteriorSun->GetLightComponent()->SetMobility(EComponentMobility::Movable);
-        ExteriorSun->GetComponent()->SetAtmosphereSunLight(true);
+        if (UDirectionalLightComponent* Sun = Cast<UDirectionalLightComponent>(ExteriorSun->GetLightComponent()))
+        {
+            Sun->SetMobility(EComponentMobility::Movable);
+            Sun->SetAtmosphereSunLight(true);
+        }
     }
     ExteriorSky = World->SpawnActor<ASkyLight>();
     if (ExteriorSky)

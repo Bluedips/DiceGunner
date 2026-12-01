@@ -150,6 +150,17 @@ void ADGDefender::SetupPlayerInputComponent(UInputComponent* Input)
     Input->BindKey(EKeys::Q, IE_Pressed, this, &ADGDefender::PreviousWorkshopPage);
     Input->BindKey(EKeys::F, IE_Pressed, this, &ADGDefender::NextWorkshopPage);
     Input->BindKey(EKeys::Enter, IE_Pressed, this, &ADGDefender::Restart);
+    Input->BindKey(EKeys::Escape, IE_Pressed, this, &ADGDefender::TogglePauseMenu).bExecuteWhenPaused = true;
+}
+
+void ADGDefender::TogglePauseMenu()
+{
+    if (ADGDefenseMode* Mode = GetWorld()->GetAuthGameMode<ADGDefenseMode>())
+    {
+        StopFire();
+        StopAim();
+        Mode->TogglePauseMenu();
+    }
 }
 
 void ADGDefender::MoveForward(float Value)

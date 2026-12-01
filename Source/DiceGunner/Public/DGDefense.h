@@ -102,6 +102,7 @@ private:
     void PreviousWorkshopPage();
     void NextWorkshopPage();
     void Restart();
+    void TogglePauseMenu();
 };
 
 UCLASS()
@@ -209,6 +210,7 @@ public:
     bool bDefeated = false;
     bool IsDay() const { return bDay; }
     bool IsMainMenuOpen() const { return bMainMenuOpen; }
+    void TogglePauseMenu();
     bool IsKoreanUI() const { return !bMenuEnglish; }
     float GetLookScale(bool bPitch) const { return MouseSensitivity * (bPitch && bInvertMouseY ? -1.f : 1.f); }
     int32 GetDayNumber() const { return NightNumber + 1; }
@@ -232,15 +234,19 @@ public:
 
 private:
     friend class FDGFirstDayStoryTest;
-    enum class EMenuPage : uint8 { Main, Multiplayer, Settings };
+    enum class EMenuPage : uint8 { Main, Multiplayer, Settings, Pause, ConfirmTitle };
     bool OpenMainMenu();
     void ShowMenuPage(EMenuPage Page);
     void StartStoryFromMenu();
     void CloseMainMenu();
+    void ClosePauseMenu();
     void LoadMenuSettings();
     void SaveMenuSettings() const;
     void ApplyMasterVolume() const;
     bool bMainMenuOpen = false;
+    bool bPauseMenuOpen = false;
+    bool bPausedByMenu = false;
+    bool bCursorBeforePause = false;
     bool bMenuEnglish = false;
     bool bInvertMouseY = false;
     float MasterVolume = 1.f;

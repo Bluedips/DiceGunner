@@ -159,13 +159,15 @@ void ADGDefenseMode::UpdateExteriorLighting() const
     if (ExteriorSun)
     {
         ExteriorSun->SetActorRotation(bDisplayDay ? FRotator(-39.f, -42.f, 0.f) : FRotator(-22.f, -152.f, 0.f));
-        ExteriorSun->GetComponent()->SetIntensity(bDisplayDay ? 3.5f : Weather.Moonlight);
-        // Hide the visible moon disk under heavy cloud cover, including during lightning.
-        const float MoonDiskVisibility = bWetNight ? 0.f : 1.f;
-        ExteriorSun->GetComponent()->SetAtmosphereSunDiskColorScale(FLinearColor(
-            MoonDiskVisibility, MoonDiskVisibility, MoonDiskVisibility));
-        ExteriorSun->GetComponent()->SetLightColor(bDisplayDay ? FLinearColor(1.f, 0.93f, 0.85f) : FLinearColor(0.56f, 0.72f, 1.f));
-        ExteriorSun->GetComponent()->SetVolumetricScatteringIntensity(bDisplayDay ? 1.f : 0.15f);
+        if (UDirectionalLightComponent* Sun = Cast<UDirectionalLightComponent>(ExteriorSun->GetLightComponent()))
+        {
+            Sun->SetIntensity(bDisplayDay ? 3.5f : Weather.Moonlight);
+            const float MoonDiskVisibility = bWetNight ? 0.f : 1.f;
+            Sun->SetAtmosphereSunDiskColorScale(FLinearColor(
+                MoonDiskVisibility, MoonDiskVisibility, MoonDiskVisibility));
+            Sun->SetLightColor(bDisplayDay ? FLinearColor(1.f, 0.93f, 0.85f) : FLinearColor(0.56f, 0.72f, 1.f));
+            Sun->SetVolumetricScatteringIntensity(bDisplayDay ? 1.f : 0.15f);
+        }
     }
     if (ExteriorSky)
     {
@@ -206,7 +208,7 @@ void ADGDefenseMode::TickNightWeather(float DeltaSeconds)
     }
     if (Weather.bLightning && ExteriorSun)
     {
-        ExteriorSun->GetComponent()->SetIntensity(Weather.Moonlight + 8.f * Weather.Lightning(NightAge));
+        ExteriorSun->GetLightComponent()->SetIntensity(Weather.Moonlight + 8.f * Weather.Lightning(NightAge));
     }
 }
 
