@@ -48,6 +48,7 @@ ADGDefenseMode::ADGDefenseMode()
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Lighthouse(TEXT("/Game/DiceGunner/Materials/M_Lighthouse.M_Lighthouse"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Metal(TEXT("/Game/DiceGunner/Materials/M_WeatheredMetal.M_WeatheredMetal"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Beacon(TEXT("/Game/DiceGunner/Materials/M_BeaconGlass.M_BeaconGlass"));
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> MemoPaper(TEXT("/Game/DiceGunner/Materials/M_MemoPaper.M_MemoPaper"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> NightSky(
         TEXT("/Game/DiceGunner/Materials/M_StarryNightSky.M_StarryNightSky"));
     OceanMaterial = Ocean.Object;
@@ -55,6 +56,7 @@ ADGDefenseMode::ADGDefenseMode()
     LighthouseMaterial = Lighthouse.Object;
     MetalMaterial = Metal.Object;
     BeaconMaterial = Beacon.Object;
+    MemoPaperMaterial = MemoPaper.Object;
     NightSkyMaterial = NightSky.Object;
 }
 
@@ -77,12 +79,29 @@ void ADGDefenseMode::StartPlay()
     LighthouseHP = FMath::Max(1.f, Rules.LighthouseHP);
     PhaseTime = FMath::Max(0.05f, Rules.BreakTime);
     Super::StartPlay();
-    StartDay();
+    LoadMenuSettings();
+    if (!OpenMainMenu())
+    {
+        StartDay();
+    }
 }
 
 void ADGDefenseMode::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+    if (bMainMenuOpen)
+    {
+        TickNightWeather(DeltaSeconds);
+        return;
+    }
+    if (bDay && SevenMemoPaper && !SevenMemoPaper->IsVisible() && Story->KnowsSevenNumber())
+    {
+        SevenMemoPaper->SetVisibility(true);
+        if (SevenMemoText)
+        {
+            SevenMemoText->SetVisibility(true);
+        }
+    }
     if (bDefeated || bDay || !HasMatchStarted())
     {
         return;
@@ -424,6 +443,7 @@ void ADGDefenseMode::BuildDistantLighthouses()
 
 void ADGDefenseMode::AddLighthouseNumber(AActor& Display, const FVector& Offset, int32 Number)
 {
+    const FVector FacingMenu = (DGMainMenuView::Eye - Offset).GetSafeNormal2D();
     for (const float Side : {-1.f, 1.f})
     {
         UTextRenderComponent* Label = NewObject<UTextRenderComponent>(&Display);
@@ -445,8 +465,8 @@ void ADGDefenseMode::AddLighthouseNumber(AActor& Display, const FVector& Offset,
         }
         Display.AddInstanceComponent(Label);
         Label->RegisterComponent();
-        Label->SetWorldLocationAndRotation(Offset + FVector(Side * 335.f, 0, 690.f),
-            FRotator(0, Side < 0.f ? 180.f : 0.f, 0));
+        const FVector Facing = FacingMenu * Side;
+        Label->SetWorldLocationAndRotation(Offset + Facing * 335.f + FVector(0, 0, 690.f), Facing.Rotation());
         if (Number == 7)
         {
             SevenLabels.Add(Label);
@@ -477,13 +497,18 @@ void ADGDefenseMode::BuildArena()
     UStaticMesh* Cube = ArenaCube;
     UStaticMesh* Cylinder = ArenaCylinder;
     const auto Place = [World](UStaticMesh* Mesh, FVector Position, FVector Dimensions, float Yaw,
-        FLinearColor Color, bool bWalkable, bool bBlocksShots, UMaterialInterface* BaseMaterial = nullptr)
+        FLinearColor Color, bool bWalkable, bool bBlocksShots, UMaterialInterface* BaseMaterial = nullptr,
+        TObjectPtr<AStaticMeshActor>* OutActor = nullptr)
         -> UMaterialInstanceDynamic*
     {
         AStaticMeshActor* Actor = World->SpawnActor<AStaticMeshActor>(Position, FRotator(0, Yaw, 0));
         if (!Actor)
         {
             return nullptr;
+        }
+        if (OutActor)
+        {
+            *OutActor = Actor;
         }
         UStaticMeshComponent* Part = Actor->GetStaticMeshComponent();
         Part->SetMobility(EComponentMobility::Movable);
@@ -553,7 +578,7 @@ void ADGDefenseMode::BuildArena()
     const float AttackRadius = GetDefault<UDGSettings>()->GetEnemyAttackRadius();
     const float Diameter = 2.f * AttackRadius;
     AttackWaterSurface = Place(Cylinder, FVector(0, 0, DGDeck::SeaHeight + 3.f),
-        FVector(Diameter, Diameter, 2.f), 0, FLinearColor(0.32f, 0.023f, 0.031f), false, false, AttackWaterMaterial);
+        FVector(Diameter, Diameter, 2.f), 0, FLinearColor(0.32f, 0.023f, 0.031f), false, false, AttackWaterMaterial, &AttackWaterMarker);
     if (AttackWaterSurface)
     {
         AttackWaterSurface->SetScalarParameterValue(TEXT("ZoneRadius"), AttackRadius);
@@ -597,6 +622,10 @@ void ADGDefenseMode::BuildLighthouseExterior(TFunctionRef<void(UStaticMesh*, FVe
             Band % 2 ? Red : Ivory, false, true, LighthouseMaterial);
         Place(Cylinder, FVector(0, 0, 219 + Band * 312), FVector(674, 674, 12), 0, Stone, false, false, MetalMaterial);
     }
+    Place(Cylinder, FVector(0, 0, DGDeck::Height - 63.f),
+        FVector(880.f, 880.f, 36.f), 0, Stone, false, false, LighthouseMaterial);
+    Place(Cylinder, FVector(0, 0, DGDeck::Height - 40.f),
+        FVector(2.f * DGDeck::OuterRadius, 2.f * DGDeck::OuterRadius, 28.f), 0, Stone, false, false, MetalMaterial);
     Place(Cylinder, FVector(0, 0, DGDeck::Height + 100), FVector(625, 625, 240), 0, Red, true, true, LighthouseMaterial);
     Place(Cylinder, FVector(0, 0, DGDeck::Height + 247), FVector(730, 730, 56), 0, Stone, false, true, MetalMaterial);
     const float LanternHeight = BeaconHeight;

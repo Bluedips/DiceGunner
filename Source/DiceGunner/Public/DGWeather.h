@@ -8,6 +8,7 @@ struct FDGNightWeather
 {
     static constexpr int32 PresetCount = 5;
     const TCHAR* Name;
+    const TCHAR* KoreanName;
     const TCHAR* Forecast;
     FLinearColor FogColor;
     float FogDensity;

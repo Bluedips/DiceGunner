@@ -2,6 +2,7 @@
 #include "DGWeather.h"
 
 #include "Camera/PlayerCameraManager.h"
+#include "Camera/CameraActor.h"
 #include "Components/AudioComponent.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
@@ -9,12 +10,14 @@
 #include "Components/PointLightComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/TextRenderComponent.h"
 #include "DGCombat.h"
 #include "DGStory.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "Engine/PointLight.h"
 #include "Engine/SkyLight.h"
+#include "Engine/TextRenderActor.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
@@ -72,6 +75,24 @@ void ADGDefenseMode::BuildInterior()
     Place(Communicator + FVector(0, 0, 114), FVector(85, 47, 26), FLinearColor(0.25f, 0.32f, 0.29f), MetalMaterial);
     Place(Communicator + FVector(25, 0, 129), FVector(11, 11, 7), FLinearColor(1.f, 0.26f, 0.09f), BeaconMaterial);
     Place(Communicator + FVector(-29, -11, 154), FVector(5, 5, 62), Slate, MetalMaterial);
+    const FVector Board(-175.f, -291.f, 171.f);
+    Place(Board, FVector(91.f, 7.f, 61.f), Wood, MetalMaterial)->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    const FVector MemoPosition = Board + FVector(-23.f, 4.2f, 12.f);
+    SevenMemoPaper = Place(MemoPosition, FVector(28.f, 0.65f, 25.f),
+        FLinearColor(0.94f, 0.83f, 0.48f), MemoPaperMaterial);
+    SevenMemoPaper->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    SevenMemoPaper->SetVisibility(false);
+    if (ATextRenderActor* Memo = GetWorld()->SpawnActor<ATextRenderActor>(
+        MemoPosition + FVector(0.f, 0.7f, RoomFloor), FRotator(0.f, 90.f, 0.f)))
+    {
+        SevenMemoText = Memo->GetTextRender();
+        SevenMemoText->SetText(FText::FromString(FString::Printf(TEXT("NO. 07\n%s"), UDGStory::GetSevenNumber())));
+        SevenMemoText->SetHorizontalAlignment(EHTA_Center);
+        SevenMemoText->SetVerticalAlignment(EVRTA_TextCenter);
+        SevenMemoText->SetWorldSize(4.6f);
+        SevenMemoText->SetTextRenderColor(FColor::Black);
+        SevenMemoText->SetVisibility(false);
+    }
     Place(Radio + FVector(0, 0, 43), FVector(96, 74, 86), Wood, MetalMaterial);
     Place(Radio + FVector(0, 0, 101), FVector(75, 49, 30), FLinearColor(0.43f, 0.23f, 0.09f), MetalMaterial);
     Place(Radio + FVector(0, 23, 102), FVector(52, 6, 17), Slate, MetalMaterial);
@@ -102,12 +123,17 @@ void ADGDefenseMode::BuildInterior()
 void ADGDefenseMode::UpdateExteriorLighting() const
 {
     const FDGNightWeather& Weather = GetWeatherForDay(NightNumber);
-    const bool bWetNight = !bDay && Weather.RainStreaks > 0;
-    const float WaveSpeed = !bDay && Weather.bLightning ? 3.f : 1.f;
+    const bool bDisplayDay = bDay && !bMainMenuOpen;
+    if (AttackWaterMarker)
+    {
+        AttackWaterMarker->SetActorHiddenInGame(bMainMenuOpen);
+    }
+    const bool bWetNight = !bDisplayDay && Weather.RainStreaks > 0;
+    const float WaveSpeed = !bDisplayDay && Weather.bLightning ? 3.f : 1.f;
     if (OceanSurface)
     {
-        OceanSurface->SetScalarParameterValue(TEXT("SurfaceBrightness"), bDay ? 1.f : Weather.SeaBrightness);
-        OceanSurface->SetScalarParameterValue(TEXT("Specular"), bWetNight ? 0.f : (bDay ? 0.14f : 0.1f));
+        OceanSurface->SetScalarParameterValue(TEXT("SurfaceBrightness"), bDisplayDay ? 1.f : Weather.SeaBrightness);
+        OceanSurface->SetScalarParameterValue(TEXT("Specular"), bWetNight ? 0.f : (bDisplayDay ? 0.14f : 0.1f));
         OceanSurface->SetScalarParameterValue(TEXT("WeatherRoughness"), bWetNight ? 1.f : 0.34f);
         OceanSurface->SetScalarParameterValue(TEXT("WaveSpeed"), WaveSpeed);
     }
@@ -117,55 +143,56 @@ void ADGDefenseMode::UpdateExteriorLighting() const
     }
     if (NightSkyDome)
     {
-        NightSkyDome->SetActorHiddenInGame(bDay || !Weather.bStars);
+        NightSkyDome->SetActorHiddenInGame(bDisplayDay || !Weather.bStars);
     }
     if (DistantLighthouses)
     {
-        DistantLighthouses->SetActorHiddenInGame(bDay);
+        DistantLighthouses->SetActorHiddenInGame(bDisplayDay);
     }
     for (APointLight* Lamp : DistantLighthouseLights)
     {
         if (Lamp)
         {
-            Lamp->PointLightComponent->SetVisibility(!bDay);
+            Lamp->PointLightComponent->SetVisibility(!bDisplayDay);
         }
     }
     if (ExteriorSun)
     {
-        ExteriorSun->SetActorRotation(bDay ? FRotator(-39.f, -42.f, 0.f) : FRotator(-22.f, -152.f, 0.f));
-        ExteriorSun->GetComponent()->SetIntensity(bDay ? 3.5f : Weather.Moonlight);
+        ExteriorSun->SetActorRotation(bDisplayDay ? FRotator(-39.f, -42.f, 0.f) : FRotator(-22.f, -152.f, 0.f));
+        ExteriorSun->GetComponent()->SetIntensity(bDisplayDay ? 3.5f : Weather.Moonlight);
         // Hide the visible moon disk under heavy cloud cover, including during lightning.
         const float MoonDiskVisibility = bWetNight ? 0.f : 1.f;
         ExteriorSun->GetComponent()->SetAtmosphereSunDiskColorScale(FLinearColor(
             MoonDiskVisibility, MoonDiskVisibility, MoonDiskVisibility));
-        ExteriorSun->GetComponent()->SetLightColor(bDay ? FLinearColor(1.f, 0.93f, 0.85f) : FLinearColor(0.56f, 0.72f, 1.f));
-        ExteriorSun->GetComponent()->SetVolumetricScatteringIntensity(bDay ? 1.f : 0.15f);
+        ExteriorSun->GetComponent()->SetLightColor(bDisplayDay ? FLinearColor(1.f, 0.93f, 0.85f) : FLinearColor(0.56f, 0.72f, 1.f));
+        ExteriorSun->GetComponent()->SetVolumetricScatteringIntensity(bDisplayDay ? 1.f : 0.15f);
     }
     if (ExteriorSky)
     {
-        ExteriorSky->GetLightComponent()->SetIntensity(bDay ? 1.1f : Weather.SkyLight);
+        ExteriorSky->GetLightComponent()->SetIntensity(bDisplayDay ? 1.1f : Weather.SkyLight);
     }
     if (ExteriorFog)
     {
         ExteriorFog->GetComponent()->SetFogInscatteringColor(
-            bDay ? FLinearColor(0.30f, 0.47f, 0.59f) : Weather.FogColor);
-        ExteriorFog->GetComponent()->SetFogDensity(bDay ? 0.028f : Weather.FogDensity);
-        ExteriorFog->GetComponent()->SetStartDistance(bDay ? 4200.f : Weather.FogStart);
-        ExteriorFog->GetComponent()->SetVolumetricFog(!bDay);
+            bDisplayDay ? FLinearColor(0.30f, 0.47f, 0.59f) : Weather.FogColor);
+        ExteriorFog->GetComponent()->SetFogDensity(bDisplayDay ? 0.028f : Weather.FogDensity);
+        ExteriorFog->GetComponent()->SetStartDistance(bMainMenuOpen ? 12000.f : (bDisplayDay ? 4200.f : Weather.FogStart));
+        ExteriorFog->GetComponent()->SetFogMaxOpacity(bMainMenuOpen ? 1.f : 0.86f);
+        ExteriorFog->GetComponent()->SetVolumetricFog(!bDisplayDay);
     }
     if (BeaconLamp)
     {
-        BeaconLamp->PointLightComponent->SetIntensity(bDay ? 2700.f : 15000.f * (1.f + BrightnessLevel * 0.55f));
+        BeaconLamp->PointLightComponent->SetIntensity(bDisplayDay ? 2700.f : 15000.f * (1.f + BrightnessLevel * 0.55f));
     }
     if (ShoreLight)
     {
-        ShoreLight->PointLightComponent->SetIntensity(bDay ? 0.f : 3600.f * (1.f + BrightnessLevel * 0.55f));
+        ShoreLight->PointLightComponent->SetIntensity(bDisplayDay ? 0.f : 3600.f * (1.f + BrightnessLevel * 0.55f));
     }
 }
 
 const FDGNightWeather& ADGDefenseMode::GetWeatherForDay(int32 Day) const
 {
-    return FDGNightWeather::ForDay(IsWeatherOverrideActive() ? WeatherOverride : Day);
+    return FDGNightWeather::ForDay(bMainMenuOpen ? MenuWeather : (IsWeatherOverrideActive() ? WeatherOverride : Day));
 }
 
 void ADGDefenseMode::TickNightWeather(float DeltaSeconds)
@@ -214,6 +241,9 @@ void ADGDefenseMode::UpdateRain(const FDGNightWeather& Weather)
 
     constexpr float Radius = 1150.f;
     constexpr float Tall = 1350.f;
+    const FVector RainOrigin = bMainMenuOpen && MainMenuCamera
+        ? MainMenuCamera->GetActorLocation() + MainMenuCamera->GetActorForwardVector() * 1100.f - FVector(0, 0, 550.f)
+        : FVector(0, 0, DGDeck::Height - 550.f);
     const int32 Count = Weather.RainStreaks * 2;
     RainLines->BatchedLines.Reset(Count);
     FRandomStream Placement(413);
@@ -228,8 +258,8 @@ void ADGDefenseMode::UpdateRain(const FDGNightWeather& Weather)
         const float OffsetZ = Placement.FRand();
         const float X = 2.f * Radius * (Wrap(OffsetX + Fall * Tall * Weather.Wind / (2.f * Radius)) - 0.5f);
         const float Y = 2.f * Radius * (OffsetY - 0.5f);
-        const float Z = DGDeck::Height - 550.f + Tall * Wrap(OffsetZ - Fall);
-        const FVector Start(X, Y, Z);
+        const float Z = Tall * Wrap(OffsetZ - Fall);
+        const FVector Start = RainOrigin + FVector(X, Y, Z);
         const FVector End = Start + StreakDirection * Placement.FRandRange(52.f, 90.f);
         RainLines->BatchedLines.Emplace(Start, End, Color, -1.f, 0.f, SDPG_World);
     }
@@ -252,7 +282,7 @@ void ADGDefenseMode::StartDay()
         RainLines->Flush();
     }
     SetWorkshopOpen(false);
-    DayMessage = NightNumber > 0 ? TEXT("Boss wave cleared.") : FString();
+    DayMessage = NightNumber > 0 ? (IsKoreanUI() ? TEXT("보스를 물리쳤습니다.") : TEXT("Boss wave cleared.")) : FString();
     UpdateExteriorLighting();
     if (APlayerController* Controller = GetWorld()->GetFirstPlayerController())
     {
@@ -327,7 +357,7 @@ bool ADGDefenseMode::Spend(int32 Cost)
     Cost = FMath::Max(0, Cost);
     if (Salvage < Cost)
     {
-        DayMessage = TEXT("Not enough energy.");
+        DayMessage = (IsKoreanUI() ? TEXT("에너지가 부족합니다.") : TEXT("Not enough energy."));
         return false;
     }
     Salvage -= Cost;
@@ -382,11 +412,16 @@ void ADGDefenseMode::Interact(ADGDefender& Player)
         Story->Advance();
         return;
     }
+    if (Story->IsDialOpen())
+    {
+        Story->CloseDial();
+        return;
+    }
     const UDGSettings& Rules = *GetDefault<UDGSettings>();
     const EDGDayStation Station = GetDayStation(Player);
     if (Story->IsEndingDay() && Station != EDGDayStation::Communicator)
     {
-        DayMessage = TEXT("Check the communicator.");
+        DayMessage = (IsKoreanUI() ? TEXT("통신기를 확인하세요.") : TEXT("Check the communicator."));
         return;
     }
     if (Station != EDGDayStation::Workshop)
@@ -402,7 +437,7 @@ void ADGDefenseMode::Interact(ADGDefender& Player)
         }
         else if (Story->CanContactNeighbor())
         {
-            Story->ContactNeighbor();
+            Story->OpenDial();
         }
         break;
     case EDGDayStation::Radio:
@@ -413,19 +448,27 @@ void ADGDefenseMode::Interact(ADGDefender& Player)
         break;
     case EDGDayStation::WeatherTest:
         WeatherOverride = (WeatherOverride + 1) % (FDGNightWeather::PresetCount + 1);
-        DayMessage = IsWeatherOverrideActive()
-            ? FString::Printf(TEXT("Test weather set to %s."), GetWeatherForDay(GetDayNumber()).Name)
-            : FString(TEXT("Test weather reset to automatic."));
+        if (IsWeatherOverrideActive())
+        {
+            const FDGNightWeather Weather = GetWeatherForDay(GetDayNumber());
+            DayMessage = IsKoreanUI()
+                ? FString::Printf(TEXT("시험 날씨 설정: %s"), Weather.KoreanName)
+                : FString::Printf(TEXT("Test weather set to %s."), Weather.Name);
+        }
+        else
+        {
+            DayMessage = IsKoreanUI() ? TEXT("시험 날씨 설정을 자동으로 되돌렸습니다.") : TEXT("Test weather reset to automatic.");
+        }
         break;
     case EDGDayStation::Repair:
         if (LighthouseHP >= Rules.LighthouseHP)
         {
-            DayMessage = TEXT("Lighthouse is already at full health.");
+            DayMessage = (IsKoreanUI() ? TEXT("등대의 내구도가 가득 찼습니다.") : TEXT("Lighthouse is already at full health."));
         }
         else if (Spend(Rules.RepairCost))
         {
             LighthouseHP = FMath::Min(Rules.LighthouseHP, LighthouseHP + FMath::Max(1.f, Rules.RepairHealth));
-            DayMessage = TEXT("Lighthouse repaired.");
+            DayMessage = (IsKoreanUI() ? TEXT("등대를 수리했습니다.") : TEXT("Lighthouse repaired."));
         }
         break;
     case EDGDayStation::Workshop:
@@ -434,12 +477,12 @@ void ADGDefenseMode::Interact(ADGDefender& Player)
     case EDGDayStation::Bed:
         if (Story->IsFirstBriefingRequired())
         {
-            DayMessage = TEXT("Answer the communicator before sleeping.");
+            DayMessage = (IsKoreanUI() ? TEXT("잠들기 전에 통신을 받으세요.") : TEXT("Answer the communicator before sleeping."));
             break;
         }
         if (Story->IsFirstNeighborCallRequired())
         {
-            DayMessage = TEXT("Wait for the neighboring lighthouse's call.");
+            DayMessage = (IsKoreanUI() ? TEXT("이웃 등대의 연락을 기다리세요.") : TEXT("Wait for the neighboring lighthouse's call."));
             break;
         }
         if (APlayerController* Controller = Player.GetController<APlayerController>())
@@ -452,7 +495,7 @@ void ADGDefenseMode::Interact(ADGDefender& Player)
         GetWorldTimerManager().SetTimer(RestTimer, this, &ADGDefenseMode::StartNight, 0.8f, false);
         break;
     default:
-        DayMessage = TEXT("Approach a station to interact.");
+        DayMessage = (IsKoreanUI() ? TEXT("사용할 장치에 가까이 가세요.") : TEXT("Approach a station to interact."));
         break;
     }
 }
@@ -502,10 +545,18 @@ void ADGDefenseMode::SelectWorkshopItem(ADGDefender& Player, int32 Slot)
     const FDGWeaponUpgrade& Data = *Nodes[Index];
     if (!Player.Weapon->CanUpgradeNode(Data.Node))
     {
-        DayMessage = TEXT("This node is maxed or incompatible.");
+        DayMessage = (IsKoreanUI() ? TEXT("이미 최대 단계이거나 현재 구성에서는 선택할 수 없습니다.") : TEXT("This node is maxed or incompatible."));
     }
     else if (Spend(Player.Weapon->GetNodeCost(Data.Node)) && Player.Weapon->UpgradeNode(Data.Node))
     {
-        DayMessage = Data.Name + (Data.MaxRank == 1 ? TEXT(" unlocked.") : TEXT(" upgraded."));
+        if (IsKoreanUI())
+        {
+            const FString& Name = Data.KoreanName.IsEmpty() ? Data.Name : Data.KoreanName;
+            DayMessage = Name + (Data.MaxRank == 1 ? TEXT(" 해금 완료") : TEXT(" 강화 완료"));
+        }
+        else
+        {
+            DayMessage = Data.Name + (Data.MaxRank == 1 ? TEXT(" unlocked.") : TEXT(" upgraded."));
+        }
     }
 }

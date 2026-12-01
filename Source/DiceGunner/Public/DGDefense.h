@@ -25,6 +25,7 @@ class UAudioComponent;
 class ULineBatchComponent;
 class UInstancedStaticMeshComponent;
 class UTextRenderComponent;
+class ACameraActor;
 class UDGStory;
 class SWidget;
 
@@ -39,6 +40,11 @@ namespace DGDeck
     constexpr float Height = 1250.f;
     constexpr float SeaHeight = -100.f;
     constexpr float SeaHalfExtent = 200000.f;
+}
+
+namespace DGMainMenuView
+{
+    inline const FVector Eye(1900.f, -7500.f, DGDeck::SeaHeight + 790.f);
 }
 
 namespace DGInterior
@@ -89,6 +95,10 @@ private:
     void ChooseTwo();
     void ChooseThree();
     void ChooseSlot(int32 Slot);
+    void EnterCommunicatorDigit(int32 Digit);
+    void EraseCommunicatorDigit();
+    void LookYaw(float Value);
+    void LookPitch(float Value);
     void PreviousWorkshopPage();
     void NextWorkshopPage();
     void Restart();
@@ -181,6 +191,7 @@ class DICEGUNNER_API ADGDefenseMode : public AGameModeBase
 public:
     ADGDefenseMode();
     virtual void StartPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     virtual void Tick(float DeltaSeconds) override;
     void DamageLighthouse(float Damage);
     void MonsterDefeated(ADGSeaMonster* Monster, int32 XP, int32 Salvage, AController* Killer);
@@ -197,6 +208,9 @@ public:
     bool bBreak = true;
     bool bDefeated = false;
     bool IsDay() const { return bDay; }
+    bool IsMainMenuOpen() const { return bMainMenuOpen; }
+    bool IsKoreanUI() const { return !bMenuEnglish; }
+    float GetLookScale(bool bPitch) const { return MouseSensitivity * (bPitch && bInvertMouseY ? -1.f : 1.f); }
     int32 GetDayNumber() const { return NightNumber + 1; }
     const struct FDGNightWeather& GetWeatherForDay(int32 Day) const;
     bool IsWeatherOverrideActive() const { return WeatherOverride != 0; }
@@ -217,6 +231,23 @@ public:
     const TSet<TObjectPtr<ADGSeaMonster>>& GetLivingEnemies() const { return Enemies; }
 
 private:
+    friend class FDGFirstDayStoryTest;
+    enum class EMenuPage : uint8 { Main, Multiplayer, Settings };
+    bool OpenMainMenu();
+    void ShowMenuPage(EMenuPage Page);
+    void StartStoryFromMenu();
+    void CloseMainMenu();
+    void LoadMenuSettings();
+    void SaveMenuSettings() const;
+    void ApplyMasterVolume() const;
+    bool bMainMenuOpen = false;
+    bool bMenuEnglish = false;
+    bool bInvertMouseY = false;
+    float MasterVolume = 1.f;
+    float MouseSensitivity = 1.f;
+    int32 MenuWeather = 1;
+    UPROPERTY() TObjectPtr<ACameraActor> MainMenuCamera;
+    TSharedPtr<SWidget> MainMenuWidget;
     void StartWave();
     void SpawnMonster();
     bool SpawnMonster(const FDGEnemyStats& Stats, bool bBoss);
@@ -262,10 +293,12 @@ private:
     UPROPERTY() TObjectPtr<UMaterialInterface> OceanMaterial;
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> OceanSurface;
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> AttackWaterSurface;
+    UPROPERTY() TObjectPtr<AStaticMeshActor> AttackWaterMarker;
     UPROPERTY() TObjectPtr<UMaterialInterface> AttackWaterMaterial;
     UPROPERTY() TObjectPtr<UMaterialInterface> LighthouseMaterial;
     UPROPERTY() TObjectPtr<UMaterialInterface> MetalMaterial;
     UPROPERTY() TObjectPtr<UMaterialInterface> BeaconMaterial;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MemoPaperMaterial;
     UPROPERTY() TObjectPtr<ADirectionalLight> ExteriorSun;
     UPROPERTY() TObjectPtr<ASkyLight> ExteriorSky;
     UPROPERTY() TObjectPtr<AExponentialHeightFog> ExteriorFog;
@@ -283,6 +316,8 @@ private:
     TArray<TWeakObjectPtr<UTextRenderComponent>> SevenLabels;
     float SevenCollapseElapsed = -1.f;
     UPROPERTY() TObjectPtr<UStaticMeshComponent> BrightnessLeverHandle;
+    UPROPERTY() TObjectPtr<UStaticMeshComponent> SevenMemoPaper;
+    UPROPERTY() TObjectPtr<UTextRenderComponent> SevenMemoText;
     UPROPERTY() TObjectPtr<APointLight> ShoreLight;
     UPROPERTY() TObjectPtr<UMaterialInterface> NightSkyMaterial;
     UPROPERTY() TObjectPtr<AStaticMeshActor> NightSkyDome;
@@ -311,6 +346,11 @@ private:
     };
 
     TArray<FFloatingDamage> FloatingDamage;
+    bool bKoreanUI = true;
+    const TCHAR* Ui(const TCHAR* English, const TCHAR* Korean) const { return bKoreanUI ? Korean : English; }
+    const FString& UiData(const FString& English, const FString& Korean) const;
+    void DrawHudText(const FString& Text, FLinearColor Color, float X, float Y, UFont* Font = nullptr,
+        float Scale = 1.f, float MaxWidth = 0.f);
     TArray<FBox2D> AccessoryChoiceBounds;
     TArray<FBox2D> WorkshopRows;
     FBox2D WorkshopPrevious{ForceInit};

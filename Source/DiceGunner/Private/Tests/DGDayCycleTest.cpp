@@ -55,7 +55,16 @@ bool FDGDayCycleTest::RunTest(const FString& Parameters)
         Branch->BeginDay(5);
         Branch->AnswerCall();
         Branch->Advance();
-        Branch->ContactNeighbor();
+        const auto DialSeven = [Branch]()
+        {
+            Branch->OpenDial();
+            for (const int32 Digit : {7, 2, 2, 0})
+            {
+                Branch->EnterDialDigit(Digit);
+            }
+            Branch->SubmitDial();
+        };
+        DialSeven();
         Branch->Advance();
         TestTrue(TEXT("Day five presents lighthouse seven's help choice"), Branch->IsSevenHelpChoiceOpen());
         Branch->Advance();
@@ -88,7 +97,7 @@ bool FDGDayCycleTest::RunTest(const FString& Parameters)
             {
                 Branch->Advance();
             }
-            Branch->ContactNeighbor();
+            DialSeven();
             TestTrue(TEXT("Calling Seven after the officer opens the escape discussion"),
                 Branch->IsOpen() && Branch->GetLine().Text.Contains(TEXT("라디오")));
         }

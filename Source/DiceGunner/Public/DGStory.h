@@ -14,6 +14,7 @@ struct FDGStoryLine
     UPROPERTY(EditAnywhere, meta=(MultiLine=true)) FString Text;
     UPROPERTY(EditAnywhere) bool bSevenHelpChoice = false;
     UPROPERTY(EditAnywhere) bool bDoorChoice = false;
+    UPROPERTY(EditAnywhere) bool bRevealsSevenNumber = false;
 };
 
 USTRUCT()
@@ -50,7 +51,16 @@ public:
     void BeginDay(int32 DayNumber);
     void EndDay();
     void AnswerCall();
-    void ContactNeighbor();
+    void OpenDial();
+    void CloseDial();
+    void EnterDialDigit(int32 Digit);
+    void EraseDialDigit();
+    void SubmitDial();
+    bool IsDialOpen() const { return bDialOpen; }
+    const FString& GetDialNumber() const { return DialNumber; }
+    const TCHAR* GetDialMessage(bool bKorean) const;
+    static const TCHAR* GetSevenNumber();
+    bool KnowsSevenNumber() const { return bKnowsSevenNumber; }
     void TuneRadio(const TCHAR* Forecast);
     void Advance();
     bool IsSevenHelpChoiceOpen() const { return IsOpen() && GetLine().bSevenHelpChoice; }
@@ -82,13 +92,18 @@ private:
     void ShowDoorChoice();
     void BeginMemoryEnding();
     void OpenEscapeConversation();
+    void ContactNeighbor(bool bCallSeven);
     void OpenProgram(const FDGStoryProgram& Program, bool bFromRadio);
     int32 Day = 1;
-    int32 NextNeighbor = 0;
     int32 LineIndex = INDEX_NONE;
     int32 DisplayRevision = 0;
     bool bRinging = false;
     bool bRadio = false;
+    bool bDialOpen = false;
+    bool bKnowsSevenNumber = false;
+    FString DialNumber;
+    enum class EDialError : uint8 { None, Incomplete, OwnNumber, UnknownNumber };
+    EDialError DialError = EDialError::None;
     bool bBriefingComplete = false;
     bool bNeighborIntroAnswered = false;
     bool bSevenHelpDecided = false;
@@ -107,6 +122,7 @@ private:
     bool bEndingFinished = false;
     bool bMemoryReset = false;
     TSet<int32> SevenContactDays;
+    bool bContactedNineToday = false;
     TArray<FDGStoryLine> ActiveLines;
     FTimerHandle RingTimer;
     FTimerHandle NeighborCallTimer;

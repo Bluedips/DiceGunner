@@ -22,6 +22,8 @@ struct FDGWeaponUpgrade
     UPROPERTY(EditAnywhere) EDGWeaponNode Node = EDGWeaponNode::Pellets;
     UPROPERTY(EditAnywhere) FString Name;
     UPROPERTY(EditAnywhere) FString Description;
+    UPROPERTY(EditAnywhere) FString KoreanName;
+    UPROPERTY(EditAnywhere) FString KoreanDescription;
     UPROPERTY(EditAnywhere) EDGWeaponFamily RequiredFamily = EDGWeaponFamily::Starter;
     UPROPERTY(EditAnywhere) bool ProjectileOnly = false;
     UPROPERTY(EditAnywhere, meta=(ClampMin="1", ClampMax="20")) int32 MaxRank = 1;
@@ -36,6 +38,7 @@ struct FDGWeaponFamily
     GENERATED_BODY()
 
     UPROPERTY(EditAnywhere) FString Name;
+    UPROPERTY(EditAnywhere) FString KoreanName;
     UPROPERTY(EditAnywhere, meta=(ClampMin="0.1")) float DamageScale = 1.f;
     UPROPERTY(EditAnywhere, meta=(ClampMin="0.1")) float IntervalScale = 1.f;
     UPROPERTY(EditAnywhere, meta=(ClampMin="0.1")) float RangeScale = 1.f;
@@ -56,6 +59,7 @@ struct FDGDiceFace
     GENERATED_BODY()
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FString Label;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FString KoreanLabel;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0")) float DamageMultiplier = 1.f;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0")) float SplashRadius = 0.f;
     float Repair = 0.f;
@@ -78,6 +82,8 @@ struct FDGAccessory
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FString Name;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FString Icon;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FString Description;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FString KoreanName;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FString KoreanDescription;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0", ToolTip="0 allows unlimited ranks.")) int32 MaxRank = 0;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0", ClampMax="6", ToolTip="0 affects every round. 1-6 affect only that face.")) int32 TargetFace = 0;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0")) float DamagePerRank = 0.f;

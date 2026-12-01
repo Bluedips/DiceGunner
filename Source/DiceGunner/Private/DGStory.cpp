@@ -8,6 +8,9 @@
 
 namespace
 {
+    constexpr const TCHAR* SevenNumber = TEXT("7220");
+    constexpr const TCHAR* EightNumber = TEXT("5304");
+    constexpr const TCHAR* NineNumber = TEXT("0909");
     void PlayArrivalCue(UDGStory& Story)
     {
         if (!Story.GetWorld()->GetAudioDevice().IsValid())
@@ -117,7 +120,7 @@ UDGStorySettings::UDGStorySettings()
         {TEXT("통신기"), TEXT("잡음 너머로 낯선 여성의 목소리가 들린다.")},
         {TEXT("7호 등대"), TEXT("8호 등대, 들리세요? 여기는 7호예요. 방금 작전실과 교신을 끝낸 것 같아서 연락했어요.")},
         {TEXT("플레이어"), TEXT("잘 들립니다. 그쪽도 밤마다 습격을 받습니까?")},
-        {TEXT("7호 등대"), TEXT("네. 밤에 가까운 불빛이 하나 보이면 제 쪽일 거예요. 건너편에 9호도 있으니, 필요하면 이 주파수로 불러요.")},
+        {TEXT("7호 등대"), FString::Printf(TEXT("네. 밤에 가까운 불빛이 하나 보이면 제 쪽일 거예요. 제 통신 번호는 %s예요. 건너편 9호는 %s고요."), SevenNumber, NineNumber), false, false, true},
         {TEXT("통신기"), TEXT("교신을 마쳤다.")}
     }};
     NeighborCalls = {
@@ -142,6 +145,8 @@ UDGStorySettings::UDGStorySettings()
             {TEXT("플레이어"), TEXT("이름이요? 이상하네요. 기억이 안 납니다.")},
             {TEXT("7호 등대"), TEXT("자기 이름도 잊어요? 그럼 제 이름부터 알려드릴게요. 저는… 잠깐, 저도 생각이 안 나네요.")},
             {TEXT("7호 등대"), TEXT("첫날이 좀 힘들어서 그런가 봐요. 뭐, 기억날 때까지 그냥 8호라고 부를게요. 오늘도 힘내요, 8호.")},
+            {TEXT("플레이어"), TEXT("그런데 첫날에 제 등대 통신 번호는 어떻게 알았어요?")},
+            {TEXT("7호 등대"), FString::Printf(TEXT("여기 통신기가 붙어 있는 벽에 메모가 있었어요. ‘8호와 교신할 때는 %s로 걸 것’이라고 적혀 있었죠."), EightNumber)},
             {TEXT("통신기"), TEXT("교신을 마쳤다.")}
         }},
         {3, {
@@ -183,7 +188,7 @@ void UDGStory::BeginDay(int32 DayNumber)
 {
     EndDay();
     Day = DayNumber;
-    NextNeighbor = 0;
+    bContactedNineToday = false;
     bDaySixThanksPending = Day == 6 && bHeardDayFiveRadio && bPromisedSevenHelp && !bSevenLost;
     BeginRinging();
     if (IsEndingDay())
@@ -195,6 +200,7 @@ void UDGStory::BeginDay(int32 DayNumber)
 
 void UDGStory::BeginRinging()
 {
+    CloseDial();
     bRinging = true;
     PlayRing();
     GetWorld()->GetTimerManager().SetTimer(RingTimer, this, &UDGStory::PlayRing, 3.2f, true);
@@ -210,6 +216,7 @@ void UDGStory::EndDay()
     ActiveLines.Reset();
     LineIndex = INDEX_NONE;
     bRadio = false;
+    CloseDial();
     FollowUp = EFollowUp::None;
 }
 
@@ -238,8 +245,14 @@ void UDGStory::OpenProgram(const FDGStoryProgram& Program, bool bFromRadio)
     ActiveLines = Program.Lines;
     bRadio = bFromRadio;
     LineIndex = 0;
+    bKnowsSevenNumber |= IsOpen() && GetLine().bRevealsSevenNumber;
     ++DisplayRevision;
     FollowUp = EFollowUp::None;
+}
+
+const TCHAR* UDGStory::GetSevenNumber()
+{
+    return SevenNumber;
 }
 
 void UDGStory::AnswerCall()
@@ -278,7 +291,6 @@ void UDGStory::AnswerCall()
     if (Day == 6)
     {
         bDaySixOfficerAnswered = true;
-        NextNeighbor = 0;
         FDGStoryProgram Briefing{Day, {}};
         if (bDaySixThanksReceived)
         {
@@ -301,7 +313,6 @@ void UDGStory::AnswerCall()
     {
         bNeighborIntroAnswered = true;
         SevenContactDays.Add(Day);
-        NextNeighbor = 1;
         OpenProgram(GetDefault<UDGStorySettings>()->NeighborIntro, false);
         return;
     }
@@ -343,13 +354,86 @@ void UDGStory::TuneRadio(const TCHAR* Forecast)
     }
 }
 
-void UDGStory::ContactNeighbor()
+void UDGStory::OpenDial()
 {
-    if (!CanContactNeighbor())
+    if (CanContactNeighbor())
+    {
+        DialNumber.Reset();
+        DialError = EDialError::None;
+        bDialOpen = true;
+    }
+}
+
+void UDGStory::CloseDial()
+{
+    bDialOpen = false;
+    DialNumber.Reset();
+    DialError = EDialError::None;
+}
+
+void UDGStory::EnterDialDigit(int32 Digit)
+{
+    if (bDialOpen && DialNumber.Len() < 4 && Digit >= 0 && Digit <= 9)
+    {
+        DialNumber.AppendChar(static_cast<TCHAR>('0' + Digit));
+        DialError = EDialError::None;
+    }
+}
+
+void UDGStory::EraseDialDigit()
+{
+    if (bDialOpen && !DialNumber.IsEmpty())
+    {
+        DialNumber = DialNumber.LeftChop(1);
+        DialError = EDialError::None;
+    }
+}
+
+void UDGStory::SubmitDial()
+{
+    if (!bDialOpen || !CanContactNeighbor())
     {
         return;
     }
-    if (IsEndingDay())
+    if (DialNumber.Len() != 4)
+    {
+        DialError = EDialError::Incomplete;
+        return;
+    }
+    const bool bCallSeven = DialNumber == SevenNumber;
+    if (!bCallSeven && DialNumber != NineNumber)
+    {
+        DialError = DialNumber == EightNumber ? EDialError::OwnNumber : EDialError::UnknownNumber;
+        return;
+    }
+    CloseDial();
+    ContactNeighbor(bCallSeven);
+}
+
+const TCHAR* UDGStory::GetDialMessage(bool bKorean) const
+{
+    switch (DialError)
+    {
+    case EDialError::Incomplete:
+        return bKorean ? TEXT("번호 네 자리를 입력하세요.") : TEXT("Enter four digits.");
+    case EDialError::OwnNumber:
+        return bKorean ? TEXT("현재 등대의 번호입니다.") : TEXT("This is your own number.");
+    case EDialError::UnknownNumber:
+        return bKorean ? TEXT("알 수 없는 번호입니다.") : TEXT("Unknown number.");
+    default:
+        return TEXT("");
+    }
+}
+
+void UDGStory::ContactNeighbor(bool bCallSeven)
+{
+    const bool bAlreadyContacted = bCallSeven ? !bSevenLost && SevenContactDays.Contains(Day) : bContactedNineToday;
+    if (Day != 6 && bAlreadyContacted)
+    {
+        OpenProgram({Day, {{TEXT("통신기"), TEXT("받지 않는다. 자는 듯하다.")}}}, false);
+        return;
+    }
+    if (IsEndingDay() && bCallSeven)
     {
         if (bSevenLost)
         {
@@ -368,42 +452,41 @@ void UDGStory::ContactNeighbor()
     }
 
     const TArray<FDGStoryProgram>& Programs = GetDefault<UDGStorySettings>()->NeighborCalls;
-    for (int32 Attempt = 0; Attempt < Programs.Num(); ++Attempt)
+    if (bCallSeven)
     {
-        const int32 Contact = NextNeighbor % Programs.Num();
-        const FDGStoryProgram& Program = Programs[Contact];
-        NextNeighbor = (NextNeighbor + 1) % Programs.Num();
-        if (Contact == 0)
+        if (bSevenLost)
         {
-            if (bSevenLost)
-            {
-                OpenProgram({Day, {{TEXT("통신기"), TEXT("7호 등대를 호출했지만 응답이 없다.")}}}, false);
-                return;
-            }
-            SevenContactDays.Add(Day);
-            if (Day == 6 && bDaySixOfficerAnswered && bHeardDayFiveRadio && !bEscapeDiscussed)
-            {
-                OpenEscapeConversation();
-                return;
-            }
-            if (Day == 5 && bSevenHelpDecided)
-            {
-                OpenProgram({Day, {{TEXT("7호 등대"), TEXT("8호, 들려요. 해가 지기 전에 준비를 마쳐야겠어요. 내일 봐요.")}}}, false);
-                return;
-            }
-            const FDGStoryProgram* DailyCall = GetDefault<UDGStorySettings>()->SevenDailyCalls.FindByPredicate(
-                [this](const FDGStoryProgram& Entry) { return Entry.Day == Day && !Entry.Lines.IsEmpty(); });
-            if (DailyCall)
-            {
-                OpenProgram(*DailyCall, false);
-                return;
-            }
-        }
-        if (Program.Day <= Day && !Program.Lines.IsEmpty())
-        {
-            OpenProgram(Program, false);
+            OpenProgram({Day, {{TEXT("통신기"), TEXT("7호 등대를 호출했지만 응답이 없다.")}}}, false);
             return;
         }
+        SevenContactDays.Add(Day);
+        if (Day == 6 && bDaySixOfficerAnswered && bHeardDayFiveRadio && !bEscapeDiscussed)
+        {
+            OpenEscapeConversation();
+            return;
+        }
+        if (Day == 5 && bSevenHelpDecided)
+        {
+            OpenProgram({Day, {{TEXT("7호 등대"), TEXT("8호, 들려요. 해가 지기 전에 준비를 마쳐야겠어요. 내일 봐요.")}}}, false);
+            return;
+        }
+        const FDGStoryProgram* DailyCall = GetDefault<UDGStorySettings>()->SevenDailyCalls.FindByPredicate(
+            [this](const FDGStoryProgram& Entry) { return Entry.Day == Day && !Entry.Lines.IsEmpty(); });
+        if (DailyCall)
+        {
+            OpenProgram(*DailyCall, false);
+            return;
+        }
+    }
+    const int32 Contact = bCallSeven ? 0 : 1;
+    if (Programs.IsValidIndex(Contact) && Programs[Contact].Day <= Day && !Programs[Contact].Lines.IsEmpty())
+    {
+        bContactedNineToday |= !bCallSeven;
+        OpenProgram(Programs[Contact], false);
+    }
+    else
+    {
+        OpenProgram({Day, {{TEXT("통신기"), TEXT("응답이 없다.")}}}, false);
     }
 }
 
@@ -527,6 +610,7 @@ void UDGStory::Advance()
     ++DisplayRevision;
     if (ActiveLines.IsValidIndex(LineIndex))
     {
+        bKnowsSevenNumber |= GetLine().bRevealsSevenNumber;
         return;
     }
     if (IsFirstBriefingRequired() && !bRadio)

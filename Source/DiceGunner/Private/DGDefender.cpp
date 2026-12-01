@@ -117,8 +117,8 @@ void ADGDefender::SetupPlayerInputComponent(UInputComponent* Input)
     Super::SetupPlayerInputComponent(Input);
     Input->BindAxis(TEXT("DGForward"), this, &ADGDefender::MoveForward);
     Input->BindAxis(TEXT("DGRight"), this, &ADGDefender::MoveRight);
-    Input->BindAxis(TEXT("DGYaw"), this, &ADGDefender::AddControllerYawInput);
-    Input->BindAxis(TEXT("DGPitch"), this, &ADGDefender::AddControllerPitchInput);
+    Input->BindAxis(TEXT("DGYaw"), this, &ADGDefender::LookYaw);
+    Input->BindAxis(TEXT("DGPitch"), this, &ADGDefender::LookPitch);
     Input->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ADGDefender::Fire).bExecuteWhenPaused = true;
     Input->BindKey(EKeys::LeftMouseButton, IE_Released, this, &ADGDefender::StopFire).bExecuteWhenPaused = true;
     Input->BindKey(EKeys::RightMouseButton, IE_Pressed, this, &ADGDefender::StartAim);
@@ -127,6 +127,25 @@ void ADGDefender::SetupPlayerInputComponent(UInputComponent* Input)
     Input->BindKey(EKeys::One, IE_Pressed, this, &ADGDefender::ChooseOne).bExecuteWhenPaused = true;
     Input->BindKey(EKeys::Two, IE_Pressed, this, &ADGDefender::ChooseTwo).bExecuteWhenPaused = true;
     Input->BindKey(EKeys::Three, IE_Pressed, this, &ADGDefender::ChooseThree).bExecuteWhenPaused = true;
+    const auto BindDialDigit = [this, Input](const FKey& Key, int32 Digit)
+    {
+        FInputKeyBinding Binding(FInputChord(Key), IE_Pressed);
+        Binding.KeyDelegate.GetDelegateForManualSet().BindUObject(this, &ADGDefender::EnterCommunicatorDigit, Digit);
+        Input->KeyBindings.Add(MoveTemp(Binding));
+    };
+    const FKey TopDigits[] = {EKeys::Zero, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven, EKeys::Eight, EKeys::Nine};
+    const int32 TopValues[] = {0, 4, 5, 6, 7, 8, 9};
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(TopDigits); ++Index)
+    {
+        BindDialDigit(TopDigits[Index], TopValues[Index]);
+    }
+    const FKey PadDigits[] = {EKeys::NumPadZero, EKeys::NumPadOne, EKeys::NumPadTwo, EKeys::NumPadThree, EKeys::NumPadFour,
+        EKeys::NumPadFive, EKeys::NumPadSix, EKeys::NumPadSeven, EKeys::NumPadEight, EKeys::NumPadNine};
+    for (int32 Digit = 0; Digit < UE_ARRAY_COUNT(PadDigits); ++Digit)
+    {
+        BindDialDigit(PadDigits[Digit], Digit);
+    }
+    Input->BindKey(EKeys::BackSpace, IE_Pressed, this, &ADGDefender::EraseCommunicatorDigit);
     Input->BindKey(EKeys::E, IE_Pressed, this, &ADGDefender::Interact);
     Input->BindKey(EKeys::Q, IE_Pressed, this, &ADGDefender::PreviousWorkshopPage);
     Input->BindKey(EKeys::F, IE_Pressed, this, &ADGDefender::NextWorkshopPage);
@@ -136,6 +155,18 @@ void ADGDefender::SetupPlayerInputComponent(UInputComponent* Input)
 void ADGDefender::MoveForward(float Value)
 {
     AddMovementInput(FRotator(0, GetControlRotation().Yaw, 0).Vector(), Value);
+}
+
+void ADGDefender::LookYaw(float Value)
+{
+    const ADGDefenseMode* Mode = GetWorld()->GetAuthGameMode<ADGDefenseMode>();
+    AddControllerYawInput(Value * (Mode ? Mode->GetLookScale(false) : 1.f));
+}
+
+void ADGDefender::LookPitch(float Value)
+{
+    const ADGDefenseMode* Mode = GetWorld()->GetAuthGameMode<ADGDefenseMode>();
+    AddControllerPitchInput(Value * (Mode ? Mode->GetLookScale(true) : 1.f));
 }
 
 void ADGDefender::MoveRight(float Value)
@@ -244,6 +275,11 @@ void ADGDefender::ChooseSlot(int32 Slot)
     {
         if (Mode->IsDay())
         {
+            if (Mode->GetStory().IsDialOpen())
+            {
+                Mode->GetStory().EnterDialDigit(Slot + 1);
+                return;
+            }
             if (!Mode->ChooseStoryOption(Slot))
             {
                 Mode->SelectWorkshopItem(*this, Slot);
@@ -256,10 +292,38 @@ void ADGDefender::ChooseSlot(int32 Slot)
     }
 }
 
+void ADGDefender::EnterCommunicatorDigit(int32 Digit)
+{
+    if (ADGDefenseMode* Mode = GetWorld()->GetAuthGameMode<ADGDefenseMode>(); Mode && Mode->IsDay())
+    {
+        Mode->GetStory().EnterDialDigit(Digit);
+    }
+}
+
+void ADGDefender::EraseCommunicatorDigit()
+{
+    if (ADGDefenseMode* Mode = GetWorld()->GetAuthGameMode<ADGDefenseMode>(); Mode && Mode->IsDay())
+    {
+        Mode->GetStory().EraseDialDigit();
+    }
+}
+
 void ADGDefender::Restart()
 {
-    if (const ADGDefenseMode* Mode = GetWorld()->GetAuthGameMode<ADGDefenseMode>();
-        Mode && (Mode->bDefeated || Mode->GetStory().IsEndingFinished()))
+    const ADGDefenseMode* Mode = GetWorld()->GetAuthGameMode<ADGDefenseMode>();
+    if (Mode && Mode->IsDay() && Mode->GetStory().IsDialOpen())
+    {
+        if (Mode->GetDayStation(*this) == EDGDayStation::Communicator)
+        {
+            Mode->GetStory().SubmitDial();
+        }
+        else
+        {
+            Mode->GetStory().CloseDial();
+        }
+        return;
+    }
+    if (Mode && (Mode->bDefeated || Mode->GetStory().IsEndingFinished()))
     {
         UGameplayStatics::OpenLevel(this, FName(*UGameplayStatics::GetCurrentLevelName(this)));
     }

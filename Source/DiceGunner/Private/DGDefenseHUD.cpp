@@ -7,7 +7,10 @@
 #include "Engine/Canvas.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
+#include "EngineFontServices.h"
 #include "Fonts/CompositeFont.h"
+#include "Fonts/FontCache.h"
+#include "Fonts/FontMeasure.h"
 #include "GameFramework/PlayerController.h"
 #include "Misc/Paths.h"
 #include "Styling/CoreStyle.h"
@@ -21,6 +24,55 @@ namespace
 {
     constexpr float DieSize = 48.f;
     constexpr float DieSpacing = 56.f;
+
+    FSlateFontInfo KoreanHudFont(float Size)
+    {
+        static const TSharedRef<FCompositeFont> Font = []()
+        {
+            const TSharedRef<FCompositeFont> Composite = MakeShared<FCompositeFont>();
+            Composite->DefaultTypeface.Fonts.Emplace(TEXT("Regular"),
+                FPaths::EngineContentDir() / TEXT("Slate/Fonts/DroidSansFallback.ttf"),
+                EFontHinting::Default, EFontLoadingPolicy::LazyLoad);
+            return Composite;
+        }();
+        return FSlateFontInfo(Font, Size, TEXT("Regular"));
+    }
+}
+
+#define DG_HUD_FORMAT(English, Korean, ...) (bKoreanUI \
+    ? FString::Printf(TEXT(Korean), __VA_ARGS__) : FString::Printf(TEXT(English), __VA_ARGS__))
+
+const FString& ADGDefenseHUD::UiData(const FString& English, const FString& Korean) const
+{
+    return bKoreanUI && !Korean.IsEmpty() ? Korean : English;
+}
+
+void ADGDefenseHUD::DrawHudText(const FString& Text, FLinearColor Color, float X, float Y, UFont* Font,
+    float Scale, float MaxWidth)
+{
+    if (!bKoreanUI || Font)
+    {
+        DrawText(Text, Color, X, Y, Font, Scale);
+        return;
+    }
+    if (Text.IsEmpty() || !FEngineFontServices::IsInitialized())
+    {
+        return;
+    }
+    const TSharedPtr<FSlateFontCache> FontCache = FEngineFontServices::Get().GetFontCache();
+    if (!FontCache)
+    {
+        return;
+    }
+    const FShapedGlyphSequenceRef Glyphs = FontCache->ShapeUnidirectionalText(Text, KoreanHudFont(13.f), 1.f,
+        TextBiDi::ETextDirection::LeftToRight, ETextShapingMethod::FullShaping);
+    if (MaxWidth > 0.f)
+    {
+        Scale = FMath::Min(Scale, MaxWidth / FMath::Max(1, Glyphs->GetMeasuredWidth()));
+    }
+    FCanvasShapedTextItem Item(FVector2D(X, Y), Glyphs, Color);
+    Item.Scale = FVector2D(Scale, Scale);
+    Canvas->DrawItem(Item);
 }
 
 void ADGDefenseHUD::DrawHUD()
@@ -34,10 +86,11 @@ void ADGDefenseHUD::DrawHUD()
     {
         ClearStory();
     }
-    if (!Mode || !Player || !Canvas)
+    if (!Mode || Mode->IsMainMenuOpen() || !Player || !Canvas)
     {
         return;
     }
+    bKoreanUI = Mode->IsKoreanUI();
 
     const UDGSettings& Rules = *GetDefault<UDGSettings>();
     const UDGProgression& Progress = *Player->Progression;
@@ -51,24 +104,24 @@ void ADGDefenseHUD::DrawHUD()
     const float Y = Canvas->ClipY * 0.5f;
 
     DrawRect(Panel, 18, 18, 374, 146);
-    DrawText(FString::Printf(TEXT("LIGHTHOUSE %02d   %.0f / %.0f"), DGDeck::LighthouseNumber,
+    DrawHudText(DG_HUD_FORMAT("LIGHTHOUSE %02d   %.0f / %.0f", "%02d호 등대   %.0f / %.0f", DGDeck::LighthouseNumber,
         Mode->LighthouseHP, Rules.LighthouseHP), Ivory, 32, 28, nullptr, 1.12f);
     DrawRect(FLinearColor(0.16f, 0.21f, 0.25f), 32, 55, 346, 5);
     DrawRect(Gold, 32, 55, 346 * FMath::Clamp(Mode->LighthouseHP / FMath::Max(1.f, Rules.LighthouseHP), 0.f, 1.f), 5);
     const int32 NextWave = Mode->Wave + 1;
     const FString Phase = Mode->bBreak
-        ? FString::Printf(TEXT("%s %d in %ds"), NextWave % FMath::Max(1, Rules.BossEvery) == 0
-            ? TEXT("BOSS WAVE") : TEXT("Wave"), NextWave, FMath::CeilToInt(Mode->PhaseTime))
-        : FString::Printf(TEXT("%s %d    /    %d threats"), Mode->bBossWave ? TEXT("BOSS WAVE") : TEXT("Wave"),
+        ? DG_HUD_FORMAT("%s %d in %ds", "%s %d까지 %d초", NextWave % FMath::Max(1, Rules.BossEvery) == 0
+            ? Ui(TEXT("BOSS WAVE"), TEXT("보스 웨이브")) : Ui(TEXT("Wave"), TEXT("웨이브")), NextWave, FMath::CeilToInt(Mode->PhaseTime))
+        : DG_HUD_FORMAT("%s %d    /    %d threats", "%s %d    /    적 %d마리", Mode->bBossWave ? Ui(TEXT("BOSS WAVE"), TEXT("보스 웨이브")) : Ui(TEXT("Wave"), TEXT("웨이브")),
             Mode->Wave, Mode->PendingEnemies + Mode->LivingEnemies());
-    DrawText(Mode->IsDay() ? FString::Printf(TEXT("DAY %d"), Mode->GetStory().IsMemoryReset() ? 1 : Mode->GetDayNumber())
-        : FString::Printf(TEXT("NIGHT %d   |   %s"), Mode->NightNumber, *Phase), Gold, 32, 70, nullptr, 1.1f);
-    DrawText(FString::Printf(TEXT("Level %d    XP %d / %d"), Progress.Level, Progress.XP, Progress.XPNeeded()),
+    DrawHudText(Mode->IsDay() ? DG_HUD_FORMAT("DAY %d", "%d일차 낮", Mode->GetStory().IsMemoryReset() ? 1 : Mode->GetDayNumber())
+        : DG_HUD_FORMAT("NIGHT %d   |   %s", "%d일차 밤   |   %s", Mode->NightNumber, *Phase), Gold, 32, 70, nullptr, 1.1f);
+    DrawHudText(DG_HUD_FORMAT("Level %d    XP %d / %d", "레벨 %d    경험치 %d / %d", Progress.Level, Progress.XP, Progress.XPNeeded()),
         Ivory, 32, 100);
-    DrawText(FString::Printf(TEXT("ENERGY   %d"), Mode->Salvage), Gold, 32, 126);
+    DrawHudText(DG_HUD_FORMAT("ENERGY   %d", "에너지   %d", Mode->Salvage), Gold, 32, 126);
     if (!Mode->IsDay() && Mode->NightNumber == 5 && Mode->bBossWave && Mode->GetStory().IsSevenLost())
     {
-        DrawText(TEXT("LIGHTHOUSE 07 HAS FALLEN"), FLinearColor(1.f, 0.32f, 0.23f), 32, 170, nullptr, 1.1f);
+        DrawHudText(Ui(TEXT("LIGHTHOUSE 07 HAS FALLEN"), TEXT("7호 등대 붕괴")), FLinearColor(1.f, 0.32f, 0.23f), 32, 170, nullptr, 1.1f);
     }
     if (Mode->IsDay())
     {
@@ -84,9 +137,9 @@ void ADGDefenseHUD::DrawHUD()
     const TArray<int32>& Rounds = Weapon.GetLoadedRounds();
     const float AmmoY = Canvas->ClipY - 82.f;
     DrawRect(Panel, 18, AmmoY, 182, 64);
-    DrawText(FString::Printf(TEXT("AMMO   %d / %d"), Rounds.Num(), Weapon.GetMagazineCapacity()),
+    DrawHudText(DG_HUD_FORMAT("AMMO   %d / %d", "탄약   %d / %d", Rounds.Num(), Weapon.GetMagazineCapacity()),
         Ivory, 32, AmmoY + 9, nullptr, 1.3f);
-    DrawText(bReloading ? TEXT("RELOADING") : TEXT("R  Reload"), Gold, 32, AmmoY + 38);
+    DrawHudText(bReloading ? Ui(TEXT("RELOADING"), TEXT("재장전 중")) : Ui(TEXT("R  Reload"), TEXT("R  재장전")), Gold, 32, AmmoY + 38);
 
     const float DiceWidth = FMath::Min(366.f, FMath::Max(90.f, Canvas->ClipX - 236.f));
     const float DiceX = Canvas->ClipX - 18.f - DiceWidth;
@@ -99,39 +152,40 @@ void ADGDefenseHUD::DrawHUD()
     if (DiceRows > 0)
     {
         const FDGDiceFace NextRound = Progress.ResolveRound(Rounds[0]);
-        const TCHAR* DamageLabel = bMultiProjectile ? TEXT("total damage") : TEXT("damage");
-        FString Preview = FString::Printf(TEXT("NEXT   %d   /   %.0f %s"),
+        const FString& RoundLabel = UiData(NextRound.Label, NextRound.KoreanLabel);
+        const TCHAR* DamageLabel = bMultiProjectile ? Ui(TEXT("total damage"), TEXT("총 피해")) : Ui(TEXT("damage"), TEXT("피해"));
+        FString Preview = DG_HUD_FORMAT("NEXT   %d   /   %.0f %s", "다음 탄   %d   /   %.0f %s",
             Rounds[0], Weapon.GetRoundDamage(NextRound), DamageLabel);
         if (NextRound.SplashRadius > 0.f)
         {
-            Preview += FString::Printf(TEXT("   /   %.1fm splash"), NextRound.SplashRadius / 100.f);
+            Preview += DG_HUD_FORMAT("   /   %.1fm splash", "   /   범위 %.1fm", NextRound.SplashRadius / 100.f);
         }
-        DrawText(Preview, Gold, DiceX + 14, DiceY + 11);
+        DrawHudText(Preview, Gold, DiceX + 14, DiceY + 11);
         const int32 HiddenRounds = Rounds.Num() - ShownRounds;
         const FString QueueLabel = HiddenRounds > 0
-            ? FString::Printf(TEXT("%s   /   +%d queued"), *NextRound.Label, HiddenRounds)
-            : NextRound.Label;
-        DrawText(QueueLabel, Ivory, DiceX + 14, DiceY + 31.f);
+            ? DG_HUD_FORMAT("%s   /   +%d queued", "%s   /   대기 탄환 +%d발", *RoundLabel, HiddenRounds)
+            : RoundLabel;
+        DrawHudText(QueueLabel, Ivory, DiceX + 14, DiceY + 31.f);
         DrawLoadedRounds(MakeArrayView(Rounds).Left(ShownRounds), DiceX + 14, DiceY + 59.f, DicePerRow);
     }
     else
     {
-        DrawText(bReloading ? TEXT("ROLLING NEW ROUNDS") : TEXT("MAGAZINE EMPTY"), Ivory, DiceX + 14, DiceY + 11);
+        DrawHudText(bReloading ? Ui(TEXT("ROLLING NEW ROUNDS"), TEXT("장전할 주사위를 굴리는 중")) : Ui(TEXT("MAGAZINE EMPTY"), TEXT("탄창이 비었습니다")), Ivory, DiceX + 14, DiceY + 11);
     }
-    DrawText(Weapon.GetScopeFOV() > 0.f ? TEXT("WASD Move | LMB Fire | RMB Scope | R Reload")
-        : TEXT("WASD Move   |   Mouse Aim   |   LMB Fire   |   R Reload"), Ivory, 18, 174);
+    DrawHudText(Weapon.GetScopeFOV() > 0.f ? Ui(TEXT("WASD Move | LMB Fire | RMB Scope | R Reload"), TEXT("WASD 이동 | 좌클릭 발사 | 우클릭 조준 | R 재장전"))
+        : Ui(TEXT("WASD Move   |   Mouse Aim   |   LMB Fire   |   R Reload"), TEXT("WASD 이동 | 마우스 조준 | 좌클릭 발사 | R 재장전")), Ivory, 18, 174);
     if (!Family.Name.IsEmpty())
     {
         const FString Detail = bMultiProjectile && Weapon.GetLastPelletCount() > 0
-            ? FString::Printf(TEXT("   /   %d pellets"), Weapon.GetLastPelletCount()) : FString();
-        DrawText(FString::Printf(TEXT("%s   Lv.%d%s"), *Family.Name, Weapon.GetRank(), *Detail), Gold, 32, AmmoY - 24);
+            ? DG_HUD_FORMAT("   /   %d pellets", "   /   투사체 %d개", Weapon.GetLastPelletCount()) : FString();
+        DrawHudText(DG_HUD_FORMAT("%s   Lv.%d%s", "%s   %d단계%s", *UiData(Family.Name, Family.KoreanName), Weapon.GetRank(), *Detail), Gold, 32, AmmoY - 24);
     }
 
     if (Mode->bDefeated)
     {
         DrawRect(Panel, X - 180, Y - 42, 360, 84);
-        DrawText(TEXT("THE LIGHTHOUSE FELL"), Gold, X - 115, Y - 28, nullptr, 1.35f);
-        DrawText(TEXT("Press Enter to play again"), Ivory, X - 103, Y + 8);
+        DrawHudText(Ui(TEXT("THE LIGHTHOUSE FELL"), TEXT("등대가 무너졌습니다")), Gold, X - 115, Y - 28, nullptr, 1.35f);
+        DrawHudText(Ui(TEXT("Press Enter to play again"), TEXT("Enter를 눌러 다시 시작")), Ivory, X - 103, Y + 8);
         return;
     }
 
@@ -173,7 +227,7 @@ void ADGDefenseHUD::DrawHUD()
         DrawLine(X + 15, Y - 15, X + 8, Y - 8, Gold, 2.f);
         DrawLine(X - 15, Y + 15, X - 8, Y + 8, Gold, 2.f);
         DrawLine(X + 15, Y + 15, X + 8, Y + 8, Gold, 2.f);
-        DrawText(TEXT("WEAK POINT"), Gold, X - 44, Y + 24);
+        DrawHudText(Ui(TEXT("WEAK POINT"), TEXT("약점 적중")), Gold, X - 44, Y + 24);
     }
 }
 
@@ -209,8 +263,8 @@ void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Pl
     if (Story.IsEndingFinished())
     {
         DrawRect(Panel, X - 160.f, Y - 52.f, 320.f, 104.f);
-        DrawText(Story.IsMemoryReset() ? TEXT("ENDING: LOOP") : TEXT("ENDING: ESCAPE"), Gold, X - 124.f, Y - 28.f, nullptr, 1.3f);
-        DrawText(TEXT("[Enter] Restart"), Ivory, X - 124.f, Y + 16.f);
+        DrawHudText(Story.IsMemoryReset() ? Ui(TEXT("ENDING: LOOP"), TEXT("순환 엔딩")) : Ui(TEXT("ENDING: ESCAPE"), TEXT("탈출 엔딩")), Gold, X - 124.f, Y - 28.f, nullptr, 1.3f);
+        DrawHudText(Ui(TEXT("[Enter] Restart"), TEXT("[Enter] 다시 시작")), Ivory, X - 124.f, Y + 16.f);
         return;
     }
     if (Story.IsOpen())
@@ -218,10 +272,26 @@ void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Pl
         DrawStory(Story);
         return;
     }
-    DrawText(TEXT("WASD Move   |   E Interact"), Ivory, 18, 174);
+    if (Story.IsDialOpen())
+    {
+        const FString& Number = Story.GetDialNumber();
+        const FString Display = Number + FString::ChrN(4 - Number.Len(), TEXT('_'));
+        DrawRect(Panel, X - 177.f, Y - 84.f, 354.f, 168.f);
+        DrawHudText(Ui(TEXT("COMMUNICATOR"), TEXT("통신기")), Gold, X - 150.f, Y - 63.f, nullptr, 1.15f);
+        DrawHudText(Display, Ivory, X - 150.f, Y - 32.f, nullptr, 1.8f);
+        DrawHudText(Ui(TEXT("0–9  Number   Backspace  Delete"), TEXT("0–9 숫자 입력   Backspace 지우기")), Ivory, X - 150.f, Y + 11.f);
+        DrawHudText(Ui(TEXT("[Enter] Call   [E] Cancel"), TEXT("[Enter] 발신   [E] 취소")), Gold, X - 150.f, Y + 33.f);
+        const TCHAR* DialMessage = Story.GetDialMessage(bKoreanUI);
+        if (*DialMessage)
+        {
+            DrawHudText(DialMessage, Ivory, X - 150.f, Y + 57.f);
+        }
+        return;
+    }
+    DrawHudText(Ui(TEXT("WASD Move   |   E Interact"), TEXT("WASD 이동   |   E 상호작용")), Ivory, 18, 174);
     if (Story.IsRinging())
     {
-        DrawText(TEXT("INCOMING CALL   |   COMMUNICATOR"), Gold, 18, 204);
+        DrawHudText(Ui(TEXT("INCOMING CALL   |   COMMUNICATOR"), TEXT("통신 수신 중   |   통신기")), Gold, 18, 204);
     }
     DrawRect(Ivory, X - 2, Y - 2, 4, 4);
     if (!Mode.IsResting() && !Mode.IsWorkshopOpen())
@@ -234,21 +304,34 @@ void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Pl
             {
                 float Width = 0.f;
                 float Height = 0.f;
-                GetTextSize(Name, Width, Height);
+                if (bKoreanUI && FEngineFontServices::IsInitialized())
+                {
+                    const TSharedPtr<FSlateFontMeasure> Measure = FEngineFontServices::Get().GetFontMeasure();
+                    if (Measure)
+                    {
+                        const FVector2D Size = Measure->Measure(Name, KoreanHudFont(13.f));
+                        Width = Size.X;
+                        Height = Size.Y;
+                    }
+                }
+                else
+                {
+                    GetTextSize(Name, Width, Height);
+                }
                 DrawRect(FLinearColor(0.015f, 0.025f, 0.03f, 0.82f), Point.X - Width * 0.5f - 7.f, Point.Y - 3.f,
                     Width + 14.f, Height + 6.f);
-                DrawText(Name, Ivory, Point.X - Width * 0.5f, Point.Y);
+                DrawHudText(Name, Ivory, Point.X - Width * 0.5f, Point.Y);
             }
         };
-        LabelStation(DGInterior::RepairConsole, TEXT("REPAIR"));
-        LabelStation(DGInterior::Workbench, TEXT("WORKBENCH"));
-        LabelStation(DGInterior::Bed, TEXT("BED"));
-        LabelStation(DGInterior::Communicator, Story.IsRinging() ? TEXT("COMMUNICATOR  !") : TEXT("COMMUNICATOR"));
-        LabelStation(DGInterior::Radio, TEXT("RADIO"));
-        LabelStation(DGInterior::BrightnessLever, TEXT("BEACON LEVER"));
+        LabelStation(DGInterior::RepairConsole, Ui(TEXT("REPAIR"), TEXT("수리 콘솔")));
+        LabelStation(DGInterior::Workbench, Ui(TEXT("WORKBENCH"), TEXT("작업대")));
+        LabelStation(DGInterior::Bed, Ui(TEXT("BED"), TEXT("침대")));
+        LabelStation(DGInterior::Communicator, Story.IsRinging() ? Ui(TEXT("COMMUNICATOR  !"), TEXT("통신기  !")) : Ui(TEXT("COMMUNICATOR"), TEXT("통신기")));
+        LabelStation(DGInterior::Radio, Ui(TEXT("RADIO"), TEXT("라디오")));
+        LabelStation(DGInterior::BrightnessLever, Ui(TEXT("BEACON LEVER"), TEXT("등대 밝기 레버")));
         if (Rules.bEnableWeatherTestConsole)
         {
-            LabelStation(DGInterior::WeatherConsole, TEXT("WEATHER TEST"));
+            LabelStation(DGInterior::WeatherConsole, Ui(TEXT("WEATHER TEST"), TEXT("날씨 시험기")));
         }
     }
     if (Mode.IsWorkshopOpen() && Station == EDGDayStation::Workshop)
@@ -262,7 +345,7 @@ void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Pl
         const TArray<const FDGWeaponUpgrade*> Nodes = Player.Weapon->GetAvailableNodes();
         const int32 Page = Mode.GetWorkshopPage();
         const int32 PageCount = FMath::Max(1, FMath::DivideAndRoundUp(Nodes.Num(), Mode.WorkshopSlots));
-        DrawText(FString::Printf(TEXT("WEAPON UPGRADES   /   %d energy"), Mode.Salvage),
+        DrawHudText(DG_HUD_FORMAT("WEAPON UPGRADES   /   %d energy", "무기 강화   /   에너지 %d", Mode.Salvage),
             Gold, MenuX + 20, MenuY + 18, nullptr, 1.25f);
         float MouseX = 0.f;
         float MouseY = 0.f;
@@ -276,13 +359,13 @@ void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Pl
             const bool bHovered = bEnabled && bHasMouse && Bounds.IsInside(Mouse);
             DrawRect(bHovered ? FLinearColor(0.22f, 0.19f, 0.12f) : FLinearColor(0.075f, 0.12f, 0.145f),
                 Left, Top, ButtonWidth, 27.f);
-            DrawText(Label, bEnabled ? Ivory : FLinearColor(0.48f, 0.52f, 0.53f), Left + 8.f, Top + 5.f);
+            DrawHudText(Label, bEnabled ? Ivory : FLinearColor(0.48f, 0.52f, 0.53f), Left + 8.f, Top + 5.f);
             return bEnabled ? Bounds : FBox2D(ForceInit);
         };
         WorkshopPrevious = DrawButton(TEXT("<  Q"), MenuX + 20.f, 50.f, Page > 0);
-        DrawText(FString::Printf(TEXT("%d / %d"), Page + 1, PageCount), Ivory, MenuX + 80.f, MenuY + 51.f);
+        DrawHudText(FString::Printf(TEXT("%d / %d"), Page + 1, PageCount), Ivory, MenuX + 80.f, MenuY + 51.f);
         WorkshopNext = DrawButton(TEXT("F  >"), MenuX + 130.f, 50.f, Page + 1 < PageCount);
-        WorkshopClose = DrawButton(TEXT("Close  E"), MenuX + Width - 100.f, 80.f, true);
+        WorkshopClose = DrawButton(Ui(TEXT("Close  E"), TEXT("닫기  E")), MenuX + Width - 100.f, 80.f, true);
         for (int32 Slot = 0; Slot < Mode.WorkshopSlots; ++Slot)
         {
             const int32 Index = Page * Mode.WorkshopSlots + Slot;
@@ -294,18 +377,18 @@ void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Pl
             const int32 Rank = Player.Weapon->GetNodeRank(Node.Node);
             const bool bAvailable = Player.Weapon->CanUpgradeNode(Node.Node);
             const FString Progress = Node.MaxRank <= 1
-                ? (Rank > 0 ? TEXT("Unlocked") : TEXT("Unlock"))
-                : FString::Printf(TEXT("Rank %d/%d"), Rank, Node.MaxRank);
-            const FString Cost = bAvailable ? FString::Printf(TEXT("%d energy"), Player.Weapon->GetNodeCost(Node.Node))
-                : (Rank >= FMath::Max(1, Node.MaxRank) ? TEXT("Complete") : TEXT("Incompatible"));
+                ? (Rank > 0 ? Ui(TEXT("Unlocked"), TEXT("해금됨")) : Ui(TEXT("Unlock"), TEXT("해금")))
+                : DG_HUD_FORMAT("Rank %d/%d", "등급 %d/%d", Rank, Node.MaxRank);
+            const FString Cost = bAvailable ? DG_HUD_FORMAT("%d energy", "에너지 %d", Player.Weapon->GetNodeCost(Node.Node))
+                : (Rank >= FMath::Max(1, Node.MaxRank) ? Ui(TEXT("Complete"), TEXT("최대 등급")) : Ui(TEXT("Incompatible"), TEXT("동시 적용 불가")));
             const float Row = MenuY + 83.f + Slot * 55.f;
             WorkshopRows.Emplace(FVector2D(MenuX + 12.f, Row - 3.f), FVector2D(MenuX + Width - 12.f, Row + 46.f));
             const bool bHovered = bHasMouse && WorkshopRows.Last().IsInside(Mouse);
             DrawRect(bHovered && bAvailable ? FLinearColor(0.22f, 0.19f, 0.12f) : FLinearColor(0.075f, 0.12f, 0.145f),
                 MenuX + 12.f, Row - 3.f, Width - 24.f, 49.f);
-            DrawText(FString::Printf(TEXT("[%d]  %s   /   %s   /   %s"), Slot + 1, *Node.Name, *Progress, *Cost),
+            DrawHudText(FString::Printf(TEXT("[%d]  %s   /   %s   /   %s"), Slot + 1, *UiData(Node.Name, Node.KoreanName), *Progress, *Cost),
                 bAvailable ? Gold : Ivory, MenuX + 20, Row);
-            DrawText(Node.Description, Ivory, MenuX + 20, Row + 22.f);
+            DrawHudText(UiData(Node.Description, Node.KoreanDescription), Ivory, MenuX + 20, Row + 22.f, nullptr, 1.f, Width - 40.f);
         }
     }
     else
@@ -313,57 +396,60 @@ void ADGDefenseHUD::DrawDayHUD(const ADGDefenseMode& Mode, const ADGDefender& Pl
         FString Prompt;
         if (Mode.IsResting())
         {
-            Prompt = TEXT("Resting...");
+            Prompt = Ui(TEXT("Resting..."), TEXT("쉬는 중…"));
         }
         else
         {
             switch (Station)
             {
             case EDGDayStation::Communicator:
-                Prompt = Story.IsRinging() ? TEXT("[E] Answer the communicator")
-                    : Story.CanContactNeighbor() ? TEXT("[E] Contact a nearby lighthouse") : TEXT("Communicator   /   Standby");
+                Prompt = Story.IsRinging() ? Ui(TEXT("[E] Answer the communicator"), TEXT("[E] 통신 받기"))
+                    : Story.CanContactNeighbor() ? Ui(TEXT("[E] Make a call"), TEXT("[E] 통신 걸기")) : Ui(TEXT("Communicator   /   Standby"), TEXT("통신기   /   대기 중"));
                 break;
             case EDGDayStation::Radio:
-                Prompt = TEXT("[E] Listen to the radio");
+                Prompt = Ui(TEXT("[E] Listen to the radio"), TEXT("[E] 라디오 듣기"));
                 break;
             case EDGDayStation::WeatherTest:
-                Prompt = FString::Printf(TEXT("[E] Cycle test weather   /   %s%s"),
-                    Mode.IsWeatherOverrideActive() ? TEXT("") : TEXT("Auto: "), Mode.GetWeatherForDay(Mode.GetDayNumber()).Name);
+            {
+                const FDGNightWeather& Weather = Mode.GetWeatherForDay(Mode.GetDayNumber());
+                Prompt = DG_HUD_FORMAT("[E] Cycle test weather   /   %s%s", "[E] 시험 날씨 변경   /   %s%s",
+                    Mode.IsWeatherOverrideActive() ? TEXT("") : Ui(TEXT("Auto: "), TEXT("자동: ")), Ui(Weather.Name, Weather.KoreanName));
                 break;
+            }
             case EDGDayStation::Brightness:
             {
-                const TCHAR* Levels[] = {TEXT("Low"), TEXT("Medium"), TEXT("High")};
-                Prompt = FString::Printf(TEXT("[E] Beacon lever   /   %s   /   Enemy count x%.2f"),
+                const TCHAR* Levels[] = {Ui(TEXT("Low"), TEXT("최저")), Ui(TEXT("Medium"), TEXT("중간")), Ui(TEXT("High"), TEXT("최대"))};
+                Prompt = DG_HUD_FORMAT("[E] Beacon lever   /   %s   /   Enemy count x%.2f", "[E] 밝기 레버   /   %s   /   적 물량 %.2f배",
                     Levels[Mode.GetBrightnessLevel()], Mode.GetThreatMultiplier());
                 if (Mode.GetDayNumber() == 5 && Story.HasPromisedSevenHelp() && Mode.GetBrightnessLevel() == 0)
                 {
-                    Prompt += TEXT("   /   07 support off");
+                    Prompt += Ui(TEXT("   /   07 support off"), TEXT("   /   7호 지원 꺼짐"));
                 }
                 break;
             }
             case EDGDayStation::Repair:
-                Prompt = FString::Printf(TEXT("[E] Repair lighthouse   /   %d energy"), Rules.RepairCost);
+                Prompt = DG_HUD_FORMAT("[E] Repair lighthouse   /   %d energy", "[E] 등대 수리   /   에너지 %d", Rules.RepairCost);
                 break;
             case EDGDayStation::Workshop:
-                Prompt = TEXT("[E] Open weapon upgrades");
+                Prompt = Ui(TEXT("[E] Open weapon upgrades"), TEXT("[E] 무기 강화 열기"));
                 break;
             case EDGDayStation::Bed:
-                Prompt = Story.IsFirstBriefingRequired() ? TEXT("Briefing required before sleeping")
-                    : Story.IsFirstNeighborCallRequired() ? TEXT("Wait for the neighboring lighthouse's call")
-                    : TEXT("[E] Sleep until night");
+                Prompt = Story.IsFirstBriefingRequired() ? Ui(TEXT("Briefing required before sleeping"), TEXT("잠들기 전에 작전관 브리핑을 받으세요"))
+                    : Story.IsFirstNeighborCallRequired() ? Ui(TEXT("Wait for the neighboring lighthouse's call"), TEXT("인접 등대의 통신을 기다리세요"))
+                    : Ui(TEXT("[E] Sleep until night"), TEXT("[E] 밤까지 쉬기"));
                 break;
             default:
-                Prompt = TEXT("Approach a station to interact.");
+                Prompt = Ui(TEXT("Approach a station to interact."), TEXT("기기에 가까이 가서 상호작용하세요."));
                 break;
             }
         }
         const float Width = FMath::Min(480.f, Canvas->ClipX - 32.f);
         DrawRect(Panel, X - Width * 0.5f, Canvas->ClipY - 124.f, Width, 49.f);
-        DrawText(Prompt, Gold, X - Width * 0.5f + 16.f, Canvas->ClipY - 110.f, nullptr, 1.1f);
+        DrawHudText(Prompt, Gold, X - Width * 0.5f + 16.f, Canvas->ClipY - 110.f, nullptr, 1.1f);
     }
     if (!Mode.GetDayMessage().IsEmpty() && !Mode.IsResting())
     {
-        DrawText(Mode.GetDayMessage(), Ivory, 20, Canvas->ClipY - 49.f);
+        DrawHudText(Mode.GetDayMessage(), Ivory, 20, Canvas->ClipY - 49.f);
     }
 }
 
@@ -397,8 +483,8 @@ void ADGDefenseHUD::DrawStory(const UDGStory& Story)
         ? FString(TEXT("[1] 문 앞의 방문자를 기습해 탈출한다    [2] 문을 열어 준다"))
         : Story.IsSevenHelpChoiceOpen()
         ? FString(TEXT("[1] 등대 밝기를 높여 돕는다    [2] 걱정을 전하고 교신을 마친다"))
-        : FString::Printf(TEXT("[E] %s   /   %d of %d"),
-            Story.GetLineIndex() + 1 == Story.GetLineCount() ? TEXT("Close") : TEXT("Continue"),
+        : DG_HUD_FORMAT("[E] %s   /   %d of %d", "[E] %s   /   %d / %d",
+            Story.GetLineIndex() + 1 == Story.GetLineCount() ? Ui(TEXT("Close"), TEXT("닫기")) : Ui(TEXT("Continue"), TEXT("계속")),
             Story.GetLineIndex() + 1, Story.GetLineCount()));
     StoryOverlay = SNew(SOverlay).Visibility(EVisibility::HitTestInvisible)
         + SOverlay::Slot().VAlign(VAlign_Bottom).HAlign(HAlign_Center).Padding(0, 0, 0, 28)
@@ -412,7 +498,7 @@ void ADGDefenseHUD::DrawStory(const UDGStory& Story)
                     SNew(SVerticalBox)
                     + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 9)
                     [
-                        SNew(STextBlock).Text(FText::FromString(Story.IsRadioOpen() ? TEXT("RADIO") : TEXT("COMMUNICATOR")))
+                        SNew(STextBlock).Text(FText::FromString(Story.IsRadioOpen() ? Ui(TEXT("RADIO"), TEXT("라디오")) : Ui(TEXT("COMMUNICATOR"), TEXT("통신기"))))
                         .ColorAndOpacity(Accent)
                     ]
                     + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 9)
@@ -512,8 +598,8 @@ void ADGDefenseHUD::DrawAccessoryChoices(const UDGProgression& Progress)
     DrawRect(FLinearColor(0.01f, 0.015f, 0.023f, 0.66f), 0, 0, Canvas->ClipX, Canvas->ClipY);
     DrawRect(FLinearColor(0.025f, 0.046f, 0.06f), X, Y, Width, Height);
     DrawRect(Gold, X, Y, Width, 3.f);
-    DrawText(TEXT("LEVEL UP"), Gold, X + 22.f, Y + 18.f, nullptr, 1.5f);
-    DrawText(TEXT("Click an accessory or press 1–3"), Ivory, X + 22.f, Y + 53.f, nullptr, 1.1f);
+    DrawHudText(Ui(TEXT("LEVEL UP"), TEXT("레벨 상승")), Gold, X + 22.f, Y + 18.f, nullptr, 1.5f);
+    DrawHudText(Ui(TEXT("Click an accessory or press 1–3"), TEXT("액세서리를 클릭하거나 1–3을 누르세요")), Ivory, X + 22.f, Y + 53.f, nullptr, 1.1f);
     AccessoryChoiceBounds.Reset(Offers.Num());
     for (int32 Slot = 0; Slot < Offers.Num(); ++Slot)
     {
@@ -530,11 +616,11 @@ void ADGDefenseHUD::DrawAccessoryChoices(const UDGProgression& Progress)
         const float RowY = Y + 82.f + 70.f * Slot;
         DrawRect(HoveredChoice == Slot ? FLinearColor(0.22f, 0.19f, 0.12f) : FLinearColor(0.075f, 0.12f, 0.145f),
             X + 16.f, RowY, Width - 32.f, 60.f);
-        DrawText(FString::FromInt(Slot + 1), Gold, X + 29.f, RowY + 18.f, nullptr, 1.35f);
-        const FString Action = Rank == 0 ? TEXT("Acquire") : TEXT("Upgrade");
-        DrawText(FString::Printf(TEXT("%s    %s Lv.%d"), *Item.Name, *Action, Rank + 1),
+        DrawHudText(FString::FromInt(Slot + 1), Gold, X + 29.f, RowY + 18.f, nullptr, 1.35f);
+        const FString Action = Rank == 0 ? Ui(TEXT("Acquire"), TEXT("획득")) : Ui(TEXT("Upgrade"), TEXT("강화"));
+        DrawHudText(DG_HUD_FORMAT("%s    %s Lv.%d", "%s    %s %d등급", *UiData(Item.Name, Item.KoreanName), *Action, Rank + 1),
             Ivory, X + 64.f, RowY + 8.f, nullptr, 1.1f);
-        DrawText(Item.Description, Muted, X + 64.f, RowY + 34.f);
+        DrawHudText(UiData(Item.Description, Item.KoreanDescription), Muted, X + 64.f, RowY + 34.f, nullptr, 1.f, Width - 86.f);
     }
 
     float MouseX = 0.f;
@@ -544,7 +630,7 @@ void ADGDefenseHUD::DrawAccessoryChoices(const UDGProgression& Progress)
     const float InventoryY = Y - 3.f - IconRows * 44.f;
     int32 HoveredItem = INDEX_NONE;
     int32 IconIndex = 0;
-    DrawText(TEXT("OWNED ACCESSORIES"), Muted, X + 18.f, InventoryY - 19.f);
+    DrawHudText(Ui(TEXT("OWNED ACCESSORIES"), TEXT("보유 액세서리")), Muted, X + 18.f, InventoryY - 19.f);
     for (int32 Index = 0; Index < Items.Num(); ++Index)
     {
         const int32 Rank = Progress.Rank(Index);
@@ -560,8 +646,8 @@ void ADGDefenseHUD::DrawAccessoryChoices(const UDGProgression& Progress)
         const bool bHovered = bHasMouse && Bounds.IsInside(FVector2D(MouseX, MouseY));
         DrawRect(bHovered ? FLinearColor(0.22f, 0.19f, 0.12f) : FLinearColor(0.075f, 0.12f, 0.145f),
             IconX, IconY, 42.f, 38.f);
-        DrawText(FString::Printf(TEXT("%d %s"), Item.TargetFace, *Item.Icon), Gold, IconX + 5.f, IconY + 3.f);
-        DrawText(FString::Printf(TEXT("Lv.%d"), Rank), Ivory, IconX + 5.f, IconY + 20.f);
+        DrawHudText(FString::Printf(TEXT("%d %s"), Item.TargetFace, *Item.Icon), Gold, IconX + 5.f, IconY + 3.f);
+        DrawHudText(DG_HUD_FORMAT("Lv.%d", "%d등급", Rank), Ivory, IconX + 5.f, IconY + 20.f);
         if (bHovered)
         {
             HoveredItem = Index;
@@ -571,8 +657,8 @@ void ADGDefenseHUD::DrawAccessoryChoices(const UDGProgression& Progress)
     {
         const FDGAccessory& Item = Items[HoveredItem];
         DrawRect(FLinearColor(0.035f, 0.06f, 0.08f), X + 16.f, Y + 12.f, Width - 32.f, 65.f);
-        DrawText(FString::Printf(TEXT("%s  /  Lv.%d"), *Item.Name, Progress.Rank(HoveredItem)), Gold, X + 26.f, Y + 17.f);
-        DrawText(Item.Description, Ivory, X + 26.f, Y + 42.f);
+        DrawHudText(DG_HUD_FORMAT("%s  /  Lv.%d", "%s  /  %d등급", *UiData(Item.Name, Item.KoreanName), Progress.Rank(HoveredItem)), Gold, X + 26.f, Y + 17.f);
+        DrawHudText(UiData(Item.Description, Item.KoreanDescription), Ivory, X + 26.f, Y + 42.f, nullptr, 1.f, Width - 52.f);
     }
 }
 
@@ -673,7 +759,7 @@ void ADGDefenseHUD::DrawEnemyWarnings(const ADGDefenseMode& Mode)
                 DrawRect(FLinearColor(0.96f, 0.22f, 0.20f), BarX + 1.f, BarY + 1.f, (BarWidth - 2.f) * Fraction, 5.f);
                 if (Enemy->GetBombPower() > 0.f)
                 {
-                    DrawText(FString::Printf(TEXT("* %.0f"), Enemy->GetBombPower()),
+                    DrawHudText(FString::Printf(TEXT("* %.0f"), Enemy->GetBombPower()),
                         FLinearColor(1.f, 0.7f, 0.12f), BarX, FMath::Max(0.f, BarY - 16.f));
                 }
             }
@@ -747,26 +833,26 @@ void ADGDefenseHUD::DrawBossHealth(const ADGDefenseMode& Mode)
     const float Top = Canvas->ClipX >= 1180.f ? 18.f : 198.f;
     const float Fraction = FMath::Clamp(Boss->GetHealth() / Boss->GetMaxHealth(), 0.f, 1.f);
     DrawRect(FLinearColor(0.03f, 0.015f, 0.023f, 0.93f), Left, Top, Width, 55.f);
-    DrawText(TEXT("ABYSSAL WARDEN"), FLinearColor(1.f, 0.51f, 0.43f), Left + 12.f, Top + 8.f);
+    DrawHudText(Ui(TEXT("ABYSSAL WARDEN"), TEXT("심해의 파수꾼")), FLinearColor(1.f, 0.51f, 0.43f), Left + 12.f, Top + 8.f);
     const FString HP = FString::Printf(TEXT("%d / %d"),
         FMath::CeilToInt(Boss->GetHealth()), FMath::CeilToInt(Boss->GetMaxHealth()));
     float TextWidth = 0.f;
     float TextHeight = 0.f;
     GetTextSize(HP, TextWidth, TextHeight);
-    DrawText(HP, FLinearColor::White, Left + Width - TextWidth - 12.f, Top + 8.f);
+    DrawHudText(HP, FLinearColor::White, Left + Width - TextWidth - 12.f, Top + 8.f);
     DrawRect(FLinearColor(0.15f, 0.046f, 0.059f), Left + 12.f, Top + 34.f, Width - 24.f, 9.f);
     DrawRect(FLinearColor(0.97f, 0.16f, 0.23f), Left + 12.f, Top + 34.f, (Width - 24.f) * Fraction, 9.f);
     if (Boss->IsRetreating() || Boss->IsDiving() || Boss->IsCharging() || Boss->IsFiringBeam() || Boss->IsHowling()
         || Boss->GetGroggyRemaining() > 0.f)
     {
         DrawRect(FLinearColor(0.03f, 0.015f, 0.023f, 0.93f), Left, Top + 55.f, Width, 35.f);
-        const FString Status = Boss->IsRetreating() ? FString(TEXT("BOSS RETREATING"))
-            : Boss->IsDiving() ? FString(TEXT("BOSS DIVING")) : Boss->IsCharging()
-            ? FString::Printf(TEXT("IMMUNE   %.1fs   /   Destroy cores: %d"), Boss->GetChargeRemaining(), Boss->GetActiveCoreCount())
-            : Boss->IsFiringBeam() ? FString(TEXT("LASER FIRING"))
-            : Boss->IsHowling() ? FString(TEXT("HOWLING   /   REINFORCEMENTS INCOMING"))
-                : FString::Printf(TEXT("STAGGERED   %.1fs"), Boss->GetGroggyRemaining());
-        DrawText(Status, FLinearColor(0.3f, 0.93f, 1.f), Left + 12.f, Top + 61.f);
+        const FString Status = Boss->IsRetreating() ? FString(Ui(TEXT("BOSS RETREATING"), TEXT("보스 후퇴 중")))
+            : Boss->IsDiving() ? FString(Ui(TEXT("BOSS DIVING"), TEXT("보스 잠수 중"))) : Boss->IsCharging()
+            ? DG_HUD_FORMAT("IMMUNE   %.1fs   /   Destroy cores: %d", "무적   %.1f초   /   남은 약점 %d개", Boss->GetChargeRemaining(), Boss->GetActiveCoreCount())
+            : Boss->IsFiringBeam() ? FString(Ui(TEXT("LASER FIRING"), TEXT("레이저 발사 중")))
+            : Boss->IsHowling() ? FString(Ui(TEXT("HOWLING   /   REINFORCEMENTS INCOMING"), TEXT("하울링   /   괴수 증원 중")))
+                : DG_HUD_FORMAT("STAGGERED   %.1fs", "그로기   %.1f초", Boss->GetGroggyRemaining());
+        DrawHudText(Status, FLinearColor(0.3f, 0.93f, 1.f), Left + 12.f, Top + 61.f);
     }
 }
 
@@ -818,8 +904,8 @@ void ADGDefenseHUD::DrawFloatingDamage()
         GetTextSize(Number, Width, Height, nullptr, Scale);
         const float X = Projected.X - Width * 0.5f + Entry.Side * (24.f + Age * 22.f);
         const float Y = Projected.Y - Height - Age * 45.f;
-        DrawText(Number, FLinearColor(0.015f, 0.01f, 0.012f, Alpha), X + 1.f, Y + 2.f, nullptr, Scale);
-        DrawText(Number, Entry.bBoss ? FLinearColor(1.f, 0.45f, 0.3f, Alpha) : FLinearColor(1.f, 0.9f, 0.59f, Alpha),
+        DrawHudText(Number, FLinearColor(0.015f, 0.01f, 0.012f, Alpha), X + 1.f, Y + 2.f, nullptr, Scale);
+        DrawHudText(Number, Entry.bBoss ? FLinearColor(1.f, 0.45f, 0.3f, Alpha) : FLinearColor(1.f, 0.9f, 0.59f, Alpha),
             X, Y, nullptr, Scale);
     }
 }

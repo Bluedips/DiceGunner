@@ -3,8 +3,10 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "DGStory.h"
+#include "Camera/CameraActor.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
+#include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Misc/AutomationTest.h"
@@ -38,6 +40,23 @@ bool FDGFirstDayStoryTest::RunTest(const FString& Parameters)
         return false;
     }
     UDGStory& Story = Mode->GetStory();
+    if (!FParse::Param(FCommandLine::Get(), TEXT("DGSkipMainMenu")) && Player->GetWorld()->GetGameViewport())
+    {
+        TestTrue(TEXT("The game opens at the title menu"), Mode->IsMainMenuOpen());
+    }
+    if (Mode->IsMainMenuOpen())
+    {
+        APlayerController* Controller = Player->GetController<APlayerController>();
+        TestTrue(TEXT("The menu displays the aerial camera"), Controller->GetViewTarget() == Mode->MainMenuCamera.Get());
+        TestTrue(TEXT("The attack area marker is hidden in the menu"), Mode->AttackWaterMarker && Mode->AttackWaterMarker->IsHidden());
+        TestFalse(TEXT("The first call waits until Story Mode begins"), Story.IsRinging());
+        Mode->ShowMenuPage(ADGDefenseMode::EMenuPage::Settings);
+        TestTrue(TEXT("Settings opens while the preview stays active"), Mode->MainMenuWidget.IsValid() && Mode->IsMainMenuOpen());
+        Mode->StartStoryFromMenu();
+        TestFalse(TEXT("Story Mode closes the title menu"), Mode->IsMainMenuOpen());
+        TestTrue(TEXT("Story Mode restores the player camera"), Controller->GetViewTarget() == Player);
+        TestTrue(TEXT("Story Mode restores the attack area marker"), Mode->AttackWaterMarker && !Mode->AttackWaterMarker->IsHidden());
+    }
     TestTrue(TEXT("Starts inside on day one"), Mode->IsDay() && Mode->GetDayNumber() == 1
         && Player->GetActorLocation().Z < DGDeck::SeaHeight);
     TestTrue(TEXT("Communicator rings on the first day"), Story.IsRinging());
@@ -95,11 +114,33 @@ bool FDGFirstDayStoryTest::RunTest(const FString& Parameters)
             {
                 TestEqual(TEXT("The incoming caller is lighthouse seven"), CurrentStory.GetLine().Speaker, FString(TEXT("7호 등대")));
             }
+            TestFalse(TEXT("The number is unknown before the memo line"), CurrentStory.KnowsSevenNumber());
             while (CurrentStory.IsOpen())
             {
                 ActiveMode->Interact(*ActivePlayer);
             }
+            TestTrue(TEXT("Hearing Seven's number unlocks the contact memo"), CurrentStory.KnowsSevenNumber());
             ActiveMode->Interact(*ActivePlayer);
+            for (const int32 Digit : {7, 2, 2, 0})
+            {
+                CurrentStory.EnterDialDigit(Digit);
+            }
+            CurrentStory.SubmitDial();
+            if (TestTrue(TEXT("Redialing after Seven called opens a no-answer message"), CurrentStory.IsOpen()))
+            {
+                TestEqual(TEXT("The second call is unanswered"), CurrentStory.GetLine().Text, FString(TEXT("받지 않는다. 자는 듯하다.")));
+                CurrentStory.Advance();
+            }
+            ActiveMode->Interact(*ActivePlayer);
+            TestTrue(TEXT("Idle communicator opens the dial"), CurrentStory.IsDialOpen());
+            CurrentStory.SubmitDial();
+            TestTrue(TEXT("An incomplete number leaves the dial open"), CurrentStory.IsDialOpen() && !CurrentStory.IsOpen());
+            for (const int32 Digit : {0, 9, 0, 9})
+            {
+                CurrentStory.EnterDialDigit(Digit);
+            }
+            TestEqual(TEXT("The dial preserves the leading zero"), CurrentStory.GetDialNumber(), FString(TEXT("0909")));
+            CurrentStory.SubmitDial();
             ActiveMode->Interact(*ActivePlayer);
             ActiveMode->Interact(*ActivePlayer);
             if (TestTrue(TEXT("The next contact opens"), CurrentStory.IsOpen()))

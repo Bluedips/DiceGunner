@@ -38,6 +38,8 @@ bool FDGAccessoryTest::RunTest(const FString& Parameters)
     int32 ItemsPerFace[6] = {};
     for (const FDGAccessory& Item : GetDefault<UDGSettings>()->Accessories)
     {
+        TestTrue(FString::Printf(TEXT("%s has Korean display text"), *Item.Name),
+            !Item.KoreanName.IsEmpty() && !Item.KoreanDescription.IsEmpty());
         if (Item.TargetFace >= 1 && Item.TargetFace <= 6)
         {
             ++ItemsPerFace[Item.TargetFace - 1];
