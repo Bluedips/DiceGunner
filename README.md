@@ -4,6 +4,10 @@ DiceGunner is a game project based on a human idea and implemented with Codex. *
 
 DiceGunner는 사람의 아이디어를 바탕으로 Codex로 구현한 게임 프로젝트입니다. **구현에는 생성형 AI를 사용했습니다.**
 
+The game is still in development. You can download and play the current build from [GitHub Releases](https://github.com/Bluedips/DiceGunner/releases).
+
+현재도 게임을 개선하고 있습니다. [GitHub Releases](https://github.com/Bluedips/DiceGunner/releases)에서 현재 버전을 내려받아 플레이해 보실 수 있습니다.
+
 ## 한국어
 
 바다 위에 일렬로 늘어선 등대들 가운데, 당신은 **8호 등대**를 맡았습니다. 낮에는 고요하지만, 밤이 되면 불빛을 쫓는 바다 괴수들이 몰려옵니다. **DiceGunner**는 등대 난간에서 밤마다 습격을 막는 1인칭 슈팅 게임입니다.
