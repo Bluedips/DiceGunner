@@ -14,8 +14,11 @@ The game is still in development. You can download and play the current build fr
 
 ![DiceGunner 시작 화면](docs/images/title_screen.png)
 - **주사위가 탄환이 됩니다.** 재장전할 때 장탄수와 각 탄환의 주사위 눈이 정해집니다. 다음 탄환의 눈을 확인하고, 레벨업 때 고른 액세서리로 눈마다 다른 효과를 강화하세요.
+![DiceGunner 플레이 화면](docs/images/play_screen.png)
 - **낮에는 다음 밤을 준비합니다.** 밤에 괴수를 처치해 모은 에너지로 등대를 수리하거나 무기 강화 노드를 해금하세요. 등대 밝기를 높이면 적이 더 많이 몰려오지만, 에너지를 얻을 기회도 늘어납니다.
+![DiceGunner 업그레이드 화면](docs/images/upgrade_screen.png)
 - **보스의 공격을 끊으세요.** 보스가 힘을 모을 때 드러나는 약점을 제한 시간 안에 모두 파괴하면 등대를 향한 공격을 막을 수 있습니다.
+![DiceGunner 보스 화면](docs/images/boss_screen.png)
 - **다른 등대의 목소리에 귀를 기울이세요.** 낮에는 통신기로 이웃 등대와 교신하고 라디오 방송을 들을 수 있습니다. 누구와 연락하고 어떤 선택을 하느냐에 따라 이야기가 달라집니다.
 
 ## English
