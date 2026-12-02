@@ -75,7 +75,7 @@ bool FDGDayCycleTest::RunTest(const FString& Parameters)
         {
             Branch->Advance();
         }
-        Branch->TuneRadio(TEXT("Test forecast"));
+        Branch->TuneRadio(TEXT("시험 예보"), TEXT("Test forecast"));
         TestEqual(TEXT("Day five radio ends with the interrupted broadcast"), Branch->GetLineCount(), 3);
         while (Branch->IsOpen())
         {

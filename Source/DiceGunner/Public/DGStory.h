@@ -12,6 +12,8 @@ struct FDGStoryLine
 
     UPROPERTY(EditAnywhere) FString Speaker;
     UPROPERTY(EditAnywhere, meta=(MultiLine=true)) FString Text;
+    UPROPERTY(EditAnywhere) FString EnglishSpeaker;
+    UPROPERTY(EditAnywhere, meta=(MultiLine=true)) FString EnglishText;
     UPROPERTY(EditAnywhere) bool bSevenHelpChoice = false;
     UPROPERTY(EditAnywhere) bool bDoorChoice = false;
     UPROPERTY(EditAnywhere) bool bRevealsSevenNumber = false;
@@ -61,7 +63,7 @@ public:
     const TCHAR* GetDialMessage(bool bKorean) const;
     static const TCHAR* GetSevenNumber();
     bool KnowsSevenNumber() const { return bKnowsSevenNumber; }
-    void TuneRadio(const TCHAR* Forecast);
+    void TuneRadio(const TCHAR* Forecast, const TCHAR* EnglishForecast);
     void Advance();
     bool IsSevenHelpChoiceOpen() const { return IsOpen() && GetLine().bSevenHelpChoice; }
     bool ChooseSevenHelp(int32 Slot);

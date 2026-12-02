@@ -90,7 +90,11 @@ void ADGDefenseHUD::DrawHUD()
     {
         return;
     }
-    bKoreanUI = Mode->IsKoreanUI();
+    if (bKoreanUI != Mode->IsKoreanUI())
+    {
+        bKoreanUI = Mode->IsKoreanUI();
+        ClearStory();
+    }
 
     const UDGSettings& Rules = *GetDefault<UDGSettings>();
     const UDGProgression& Progress = *Player->Progression;
@@ -480,9 +484,9 @@ void ADGDefenseHUD::DrawStory(const UDGStory& Story)
         : FLinearColor(1.f, 0.72f, 0.28f);
     const FLinearColor Ivory(1.f, 0.95f, 0.85f);
     const FText Prompt = FText::FromString(Story.IsDoorChoiceOpen()
-        ? FString(TEXT("[1] 문 앞의 방문자를 기습해 탈출한다    [2] 문을 열어 준다"))
+        ? FString(Ui(TEXT("[1] Ambush the visitor and escape    [2] Open the door"), TEXT("[1] 문 앞의 방문자를 기습해 탈출한다    [2] 문을 열어 준다")))
         : Story.IsSevenHelpChoiceOpen()
-        ? FString(TEXT("[1] 등대 밝기를 높여 돕는다    [2] 걱정을 전하고 교신을 마친다"))
+        ? FString(Ui(TEXT("[1] Turn up the beacon to help    [2] Share your concerns and hang up"), TEXT("[1] 등대 밝기를 높여 돕는다    [2] 걱정을 전하고 교신을 마친다")))
         : DG_HUD_FORMAT("[E] %s   /   %d of %d", "[E] %s   /   %d / %d",
             Story.GetLineIndex() + 1 == Story.GetLineCount() ? Ui(TEXT("Close"), TEXT("닫기")) : Ui(TEXT("Continue"), TEXT("계속")),
             Story.GetLineIndex() + 1, Story.GetLineCount()));
@@ -503,12 +507,12 @@ void ADGDefenseHUD::DrawStory(const UDGStory& Story)
                     ]
                     + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 9)
                     [
-                        SNew(STextBlock).Text(FText::FromString(Line.Speaker)).ColorAndOpacity(Accent)
+                        SNew(STextBlock).Text(FText::FromString(!bKoreanUI && !Line.EnglishSpeaker.IsEmpty() ? Line.EnglishSpeaker : Line.Speaker)).ColorAndOpacity(Accent)
                         .Font(FSlateFontInfo(StoryFont, 21.f, TEXT("Regular")))
                     ]
                     + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 13)
                     [
-                        SNew(STextBlock).Text(FText::FromString(Line.Text)).ColorAndOpacity(Ivory)
+                        SNew(STextBlock).Text(FText::FromString(!bKoreanUI && !Line.EnglishText.IsEmpty() ? Line.EnglishText : Line.Text)).ColorAndOpacity(Ivory)
                         .Font(FSlateFontInfo(StoryFont, 19.f, TEXT("Regular"))).AutoWrapText(true)
                     ]
                     + SVerticalBox::Slot().AutoHeight()

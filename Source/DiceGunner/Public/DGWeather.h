@@ -10,6 +10,7 @@ struct FDGNightWeather
     const TCHAR* Name;
     const TCHAR* KoreanName;
     const TCHAR* Forecast;
+    const TCHAR* EnglishForecast;
     FLinearColor FogColor;
     float FogDensity;
     float FogStart;

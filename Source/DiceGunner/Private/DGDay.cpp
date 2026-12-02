@@ -443,8 +443,11 @@ void ADGDefenseMode::Interact(ADGDefender& Player)
         }
         break;
     case EDGDayStation::Radio:
-        Story->TuneRadio(GetWeatherForDay(GetDayNumber()).Forecast);
+    {
+        const FDGNightWeather& Weather = GetWeatherForDay(GetDayNumber());
+        Story->TuneRadio(Weather.Forecast, Weather.EnglishForecast);
         break;
+    }
     case EDGDayStation::Brightness:
         SetBrightnessLevel((BrightnessLevel + 1) % 3);
         break;

@@ -87,12 +87,19 @@ bool FDGFirstDayStoryTest::RunTest(const FString& Parameters)
         Story.IsRadioOpen() && Story.IsRinging() && Story.GetLineCount() == 4);
     while (Story.IsOpen())
     {
+        TestTrue(TEXT("Radio and forecast lines have English speaker names and dialogue"),
+            !Story.GetLine().EnglishSpeaker.IsEmpty() && !Story.GetLine().EnglishText.IsEmpty());
         Mode->Interact(*Player);
     }
     Player->SetActorLocation(DGInterior::Spawn);
     Mode->Interact(*Player);
     TestTrue(TEXT("Communicator opens the briefing and stops ringing"),
         Story.IsOpen() && !Story.IsRadioOpen() && !Story.IsRinging() && Story.GetLineCount() == 11);
+    if (Story.IsOpen())
+    {
+        TestEqual(TEXT("The briefing identifies the officer in English"),
+            Story.GetLine().EnglishSpeaker, FString(TEXT("Operations Officer")));
+    }
     if (FParse::Param(FCommandLine::Get(), TEXT("DGStoryCapture")))
     {
         ADD_LATENT_AUTOMATION_COMMAND(FDelayedFunctionLatentCommand([]()
